@@ -2617,23 +2617,27 @@ def run_selftest(cfg) -> bool:
     try:
         _copy_top = _reg(r"Software\Classes\Directory\shell\JeilyCopyToJeily")
         _move_top = _reg(r"Software\Classes\Directory\shell\JeilyMoveToJeily")
-        chk("右键菜单装上「复制到捷易理」「移动到捷易理」两行，走级联子菜单",
-            _copy_top.get("MUIVerb") == "复制到捷易理"
+        chk("右键菜单装上「复制到 Jeily」「移动到 Jeily」两行，走级联子菜单",
+            _copy_top.get("MUIVerb") == "复制到 Jeily"
             and _copy_top.get("ExtendedSubCommandsKey") == "JeilyPages\\copy"
             and _copy_top.get("SubCommands") == ""
-            and _move_top.get("MUIVerb") == "移动到捷易理"
+            and _move_top.get("MUIVerb") == "移动到 Jeily"
             and _move_top.get("ExtendedSubCommandsKey") == "JeilyPages\\move",
             "copy=%s move=%s" % (_copy_top.get("MUIVerb"), _move_top.get("MUIVerb")))
-        chk("就两项：复制/移动各挂 * 和 Directory 两处（* 管文件，Directory 管文件夹）",
-            _reg(r"Software\Classes\*\shell\JeilyCopyToJeily").get("MUIVerb") == "复制到捷易理"
-            and _reg(r"Software\Classes\*\shell\JeilyMoveToJeily").get("MUIVerb") == "移动到捷易理"
+        chk("就两项：文件挂 *、文件夹挂 Directory、快捷方式挂 lnkfile（各命中一次，永远是两行）",
+            _reg(r"Software\Classes\*\shell\JeilyCopyToJeily").get("MUIVerb") == "复制到 Jeily"
+            and _reg(r"Software\Classes\*\shell\JeilyMoveToJeily").get("MUIVerb") == "移动到 Jeily"
             and bool(_reg(r"Software\Classes\Directory\shell\JeilyCopyToJeily"))
-            and bool(_reg(r"Software\Classes\Directory\shell\JeilyMoveToJeily")), "")
-        chk("不再有第三项「添加到捷易理」，lnkfile 上也不再挂（双挂会变成点不动的死项）",
+            and bool(_reg(r"Software\Classes\Directory\shell\JeilyMoveToJeily"))
+            and bool(_reg(r"Software\Classes\lnkfile\shell\JeilyCopyToJeily"))
+            and bool(_reg(r"Software\Classes\lnkfile\shell\JeilyMoveToJeily")), "")
+        chk("* 上那条用 AppliesTo 把快捷方式排掉（不然跟 lnkfile 撞成两遍，实测只有这个写法有效）",
+            _reg(r"Software\Classes\*\shell\JeilyCopyToJeily").get("AppliesTo") == 'System.FileExtension:~<>".lnk"'
+            and _reg(r"Software\Classes\*\shell\JeilyMoveToJeily").get("AppliesTo") == 'System.FileExtension:~<>".lnk"'
+            and not _reg(r"Software\Classes\lnkfile\shell\JeilyCopyToJeily").get("AppliesTo"), "")
+        chk("不再有第三项「添加到捷易理」",
             not _reg(r"Software\Classes\*\shell\JeilyAddToJeily")
             and not _reg(r"Software\Classes\lnkfile\shell\JeilyAddToJeily")
-            and not _reg(r"Software\Classes\lnkfile\shell\JeilyCopyToJeily")
-            and not _reg(r"Software\Classes\lnkfile\shell\JeilyMoveToJeily")
             and not _reg(r"Software\Classes\JeilyPages\add"), "")
         _sub = _reg(r"Software\Classes\JeilyPages\copy\shell\02")
         _sub_cmd = _reg(r"Software\Classes\JeilyPages\copy\shell\02\command").get("", "")
