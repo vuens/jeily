@@ -483,6 +483,87 @@ def url_icon(path, size: int = 128):
     return jumbo_icon(path, max(64, int(size)))
 
 
+def _split_icon_resource(text):
+    """`C:\\Windows\\system32\\imageres.dll,-112` → (文件, -112)。"""
+    text = os.path.expandvars(str(text or "").strip().strip('"'))
+    if not text:
+        return "", 0
+    head, sep, tail = text.rpartition(",")
+    if not sep:
+        return text, 0
+    try:
+        index = int(tail.strip())
+    except Exception:  # noqa: BLE001
+        return text, 0
+    return head.strip().strip('"'), index
+
+
+def desktop_ini_icon(folder, size: int = 256):
+    """文件夹自己在 desktop.ini 里登记的图标（Explorer 就按这个画）。
+
+    像「我的文档」这种被挪到 D:\\My\\Documents 的文件夹，靠
+    `IconResource=%SystemRoot%\\system32\\imageres.dll,-112` 才有那张文档图标；
+    图标号写成负数表示「按资源号取」，不是序号。Qt 的 provider 认不出这条，
+    直接画成通用文件夹，所以这里自己读自己抠。
+    """
+    folder = str(folder or "")
+    if not folder or not os.path.isdir(folder):
+        return None
+    ini = os.path.join(folder, "desktop.ini")
+    if not os.path.isfile(ini):
+        return None
+    info = {}
+    section = ""
+    try:
+        with open(ini, "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return None
+    # desktop.ini 多数是 UTF-16LE（系统自己写的那种），也有 ANSI/UTF-8 的
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = raw.decode("utf-16", errors="ignore")
+    else:
+        text = raw.decode("utf-8-sig", errors="ignore")
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith((";", "#")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+            continue
+        if section != ".shellclassinfo" or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        info[key.strip().lower()] = value.strip()
+
+    file_path = ""
+    index = 0
+    if info.get("iconresource"):
+        file_path, index = _split_icon_resource(info["iconresource"])
+    if not file_path and info.get("iconfile"):
+        file_path, index = _split_icon_resource(
+            "%s,%s" % (info["iconfile"], info.get("iconindex") or "0")
+        )
+    if not file_path or not os.path.isfile(file_path):
+        return None
+    return icon_from_file(file_path, index, max(64, int(size)))
+
+
+def load_icon_file(file, size: int = 256):
+    """用户自己挑的图标：图片直接读，exe / dll / icl 按图标号 0 抠。"""
+    file = str(file or "")
+    if not file or not os.path.isfile(file):
+        return None
+    if file.lower().endswith((".exe", ".dll", ".icl", ".ocx", ".cpl", ".scr")):
+        pix = icon_from_file(file, 0, max(64, int(size)))
+        return QIcon(pix) if pix is not None and not pix.isNull() else None
+    icon = QIcon(file)
+    if icon is not None and not icon.isNull():
+        return icon
+    pix = icon_from_file(file, 0, max(64, int(size)))
+    return QIcon(pix) if pix is not None and not pix.isNull() else None
+
+
 def icon_for(path, no_arrow: bool = False):
     """按路径取 QIcon：开了「隐藏小箭头」就走 JUMBO，否则用 Qt 那套。"""
     if is_shell_path(path):
@@ -515,7 +596,15 @@ def icon_for(path, no_arrow: bool = False):
         try:
             target = None
             if low.endswith(".lnk"):
-                from desk_dnd import lnk_targets
+                from desk_dnd import lnk_icon_location, lnk_targets
+
+                # 先看快捷方式自己有没有写死图标：网页应用（Chrome / Edge 的「创建快捷方式」）
+                # 的图标就在这儿，光看目标 exe 只能拿到浏览器那张。指回目标自己等于没设，跳过。
+                ico, ico_index = lnk_icon_location(str(path))
+                if ico and os.path.isfile(ico) and os.path.normcase(ico) != os.path.normcase(str(path)):
+                    pix = icon_from_file(ico, ico_index, 256)
+                    if pix is not None and not pix.isNull():
+                        return QIcon(pix)
 
                 folder = os.path.dirname(str(path))
                 for old, tgt in lnk_targets(folder):
@@ -523,6 +612,12 @@ def icon_for(path, no_arrow: bool = False):
                         target = tgt
                         break
             probe = target if target and os.path.exists(target) else str(path)
+            if target and os.path.isdir(target):
+                # 快捷方式指向的是文件夹（我的文档、网盘目录、脚本目录…）：
+                # 那张图标写在文件夹自己的 desktop.ini 里，Qt 的 provider 不认，会给通用文件夹
+                pix = desktop_ini_icon(target, 256)
+                if pix is not None and not pix.isNull():
+                    return QIcon(pix)
             linked = _provider.icon(QFileInfo(probe))
             if linked is not None and not linked.isNull():
                 return linked

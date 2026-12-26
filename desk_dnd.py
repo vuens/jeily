@@ -254,6 +254,60 @@ def _lnk_target_fast(path: str) -> str:
             pass
 
 
+def lnk_icon_location(path: str) -> tuple:
+    """读 .lnk 自己写死的图标：返回 (文件, 序号)，没写就是 ("", 0)。
+
+    网页应用（Chrome / Edge 的「创建快捷方式」那种，目标是 `chrome_proxy.exe --app-id=…`）
+    的图标就写在这里，指向目标 exe 只会拿到浏览器的图标，所以必须先看这一条。
+    注意：`CreateShortcut` 建出来的 .lnk 常把 IconLocation 指回目标自己，等于没设，
+    调用方要自己判掉（文件不存在 / 就是目标自己）。
+    """
+    if os.name != "nt" or not _com_ready():
+        return ("", 0)
+    ole32 = ctypes.oledll.ole32
+    iface = ctypes.c_void_p()
+    persist = ctypes.c_void_p()
+    try:
+        ole32.CoCreateInstance(ctypes.byref(_CLSID_SHELLLINK), None, 1,
+                               ctypes.byref(_IID_SHELLLINKW), ctypes.byref(iface))
+        if not iface:
+            return ("", 0)
+        vt = ctypes.cast(iface, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        query = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_GUID),
+                                   ctypes.POINTER(ctypes.c_void_p))(vt[0])
+        if query(iface, ctypes.byref(_IID_PERSISTFILE), ctypes.byref(persist)) != 0 or not persist:
+            return ("", 0)
+        pvt = ctypes.cast(persist, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        load = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_wchar_p,
+                                  ctypes.c_ulong)(pvt[5])
+        if load(persist, str(path), 0) != 0:
+            return ("", 0)
+        buf = ctypes.create_unicode_buffer(1024)
+        index = ctypes.c_int(0)
+        # IShellLinkW 虚表第 16 位是 GetIconLocation（探针实测出来的位次）
+        get_icon = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_wchar_p,
+                                      ctypes.c_int, ctypes.POINTER(ctypes.c_int))(vt[16])
+        if get_icon(iface, buf, 1024, ctypes.byref(index)) != 0:
+            return ("", 0)
+        file = os.path.expandvars(buf.value.strip().strip('"'))
+        return (file, int(index.value))
+    except Exception:
+        return ("", 0)
+    finally:
+        try:
+            if persist:
+                pvt = ctypes.cast(persist, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(pvt[2])(persist)
+        except Exception:
+            pass
+        try:
+            if iface:
+                vt = ctypes.cast(iface, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])(iface)
+        except Exception:
+            pass
+
+
 def _lnk_targets_ps(paths: list) -> list:
     """退路：老办法，起一个 PowerShell 把这几条一次读完（只在壳接口读不出来时用）。"""
     out: list = []

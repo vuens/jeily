@@ -2307,6 +2307,96 @@ def run_selftest(cfg) -> bool:
     book.cfg["dock"] = _saved_dock2
     book.reload()
 
+    # ---- 34c) 指向文件夹的快捷方式按 desktop.ini 取图标；面板每一颗能自己换图标
+    _ini_dir = os.path.join(_home, "我的文档-仿")
+    os.makedirs(_ini_dir, exist_ok=True)
+    _ini_text = (
+        "[.ShellClassInfo]\r\n"
+        "IconResource=%SystemRoot%\\system32\\imageres.dll,-112\r\n"
+    )
+    with open(os.path.join(_ini_dir, "desktop.ini"), "wb") as _fh:
+        # 系统写出来的 desktop.ini 是 UTF-16LE 带 BOM，这里照真的来
+        _fh.write(b"\xff\xfe" + _ini_text.encode("utf-16-le"))
+    _ini_pix = _di.desktop_ini_icon(_ini_dir, 256)
+    chk("文件夹自己的 desktop.ini 写了 IconResource（负号=资源号）→ 能抠出那张图标",
+        _ini_pix is not None and not _ini_pix.isNull() and _ini_pix.width() >= 64,
+        "%r" % (("空" if _ini_pix is None else (_ini_pix.width(), _ini_pix.height())),))
+    _plain_dir = os.path.join(_home, "没图标-仿")
+    os.makedirs(_plain_dir, exist_ok=True)
+    chk("文件夹没写 desktop.ini 就老实返回空（不硬塞一张）",
+        _di.desktop_ini_icon(_plain_dir, 256) is None, "")
+
+    # 网页应用（Chrome / Edge 建的那种）：图标写在 .lnk 自己的 IconLocation 里
+    import subprocess as _sub
+
+    _sysroot = os.environ.get("SystemRoot", r"C:\Windows")
+    _explorer = os.path.join(_sysroot, "explorer.exe")
+    _web_lnk = os.path.join(_home, "网页应用-仿.lnk")
+    _ps1 = os.path.join(_home, "mylnk.ps1")
+    with open(_ps1, "w", encoding="utf-8-sig") as _fh:
+        _fh.write(
+            "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s')\r\n"
+            "$s.TargetPath='%s'\r\n$s.IconLocation='%s,0'\r\n$s.Save()\r\n"
+            % (_web_lnk, _explorer, _explorer)
+        )
+    try:
+        _sub.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", _ps1],
+            capture_output=True,
+            timeout=40,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    _loc = _dnd.lnk_icon_location(_web_lnk)
+    chk(".lnk 自己写死的图标（网页应用那种）读得出来",
+        os.path.normcase(_loc[0]) == os.path.normcase(_explorer), str(_loc))
+    _webicon = _di.icon_for(_web_lnk, False)
+    chk("网页应用的 .lnk 按它自己写的图标出图，不再拿浏览器那张 / 白纸",
+        _webicon is not None and not _webicon.isNull(), "")
+    chk("图标位置指回目标自己（等于没设）时不会误用，退回按目标取",
+        _dnd.lnk_icon_location(os.path.join(_home, "没有这个.lnk")) == ("", 0), "")
+
+    from PyQt6.QtGui import QColor, QPixmap
+
+    _ico_png = os.path.join(_home, "自己挑的图标.png")
+    _pm = QPixmap(64, 64)
+    _pm.fill(QColor("#e02020"))
+    _pm.save(_ico_png, "PNG")
+    _self_pick = os.path.join(_home, "自选图标.txt")
+    open(_self_pick, "w", encoding="utf-8").write("i")
+    _saved_items3 = list(book.cfg.get("items") or [])
+    book.cfg["items"] = list(_saved_items3) + [_self_pick]
+    book._set_page_of(_self_pick, 0)
+    book.reload()
+    _pick_cell = next((c for c in book._cells if c.path == _self_pick), None)
+    chk("默认没有自选图标，取的是文件自己的图标",
+        book._custom_icon(_self_pick) == "" and _pick_cell is not None, "")
+    _labels = [a.text() for a in book._cell_menu_widget(_pick_cell).actions()]
+    chk("右键菜单里有「换个图标…」，还没换过时不列「用回默认图标」",
+        "换个图标…" in _labels and "用回默认图标" not in _labels, str(_labels))
+    book.cfg["icons"][_self_pick] = _ico_png
+    book._save()
+    book._icons = {}
+    book.reload()
+    chk("换过图标之后，这一颗用的是自己挑的那张",
+        book._custom_icon(_self_pick) == _ico_png
+        and book._icon(_self_pick) is not None and not book._icon(_self_pick).isNull(), "")
+    _pick_cell = next((c for c in book._cells if c.path == _self_pick), None)
+    _labels2 = [a.text() for a in book._cell_menu_widget(_pick_cell).actions()]
+    chk("换过之后右键多出「用回默认图标」", "用回默认图标" in _labels2, str(_labels2))
+    book._clear_cell_icon(_pick_cell)
+    chk("点「用回默认图标」：自选记录清掉、配置里也不再留这一条",
+        book._custom_icon(_self_pick) == ""
+        and _self_pick not in (book.cfg.get("icons") or {}), "")
+    book.cfg["icons"][os.path.join(_home, "已经移出的东西.txt")] = _ico_png
+    book._save()
+    chk("已经不在面板上的条目的自选图标，落盘时顺手丢掉",
+        os.path.join(_home, "已经移出的东西.txt") not in (book.cfg.get("icons") or {}),
+        str(sorted((book.cfg.get("icons") or {}).keys())))
+    book.cfg["items"] = _saved_items3
+    book.cfg["icons"] = {}
+    book.reload()
+
     _bw = _dw.DesktopWindow(dict(fake_win_cfg, cols=2, rows=2, items=[]))
     _bw.show()
     _QT.qWait(120)

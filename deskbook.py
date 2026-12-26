@@ -993,12 +993,20 @@ class DeskBook(QWidget):
             data["hidden"] = []
         if not isinstance(data.get("item_pages"), dict):
             data["item_pages"] = {}
+        if not isinstance(data.get("icons"), dict):
+            data["icons"] = {}
         return data
 
     def _save(self):
         # 页号是运行期的字典，落盘前同步回配置里
         if isinstance(getattr(self, "_page_map", None), dict):
             self.cfg["item_pages"] = dict(self._page_map)
+        # 已经不在面板上的条目，它自己换的那张图标也一起丢掉，别越攒越多
+        icons = self.cfg.get("icons")
+        if isinstance(icons, dict) and icons:
+            alive = set(str(p) for p in (self.cfg.get("items") or []))
+            alive |= set(str(p) for p in (self.cfg.get("dock") or []))
+            self.cfg["icons"] = {k: v for k, v in icons.items() if str(k) in alive}
         save_config(self.cfg)
 
     def _skin_key(self):
@@ -1508,10 +1516,23 @@ class DeskBook(QWidget):
             want = 0
         return max(auto, want, 1)
 
+    def _custom_icon(self, path):
+        """这一颗自己换过的图标文件（没换过就是空串）。"""
+        icons = self._data().get("icons")
+        if not isinstance(icons, dict):
+            return ""
+        value = str(icons.get(str(path)) or "").strip()
+        return value if value and os.path.exists(value) else ""
+
     def _icon(self, path):
         if path in self._icons:
             return self._icons[path]
-        icon = desk_icons.icon_for(path, self._no_arrow())
+        icon = None
+        custom = self._custom_icon(path)
+        if custom:
+            icon = desk_icons.load_icon_file(custom, 256)
+        if icon is None or icon.isNull():
+            icon = desk_icons.icon_for(path, self._no_arrow())
         self._icons[path] = icon
         return icon
 
@@ -2984,6 +3005,13 @@ class DeskBook(QWidget):
             )
         menu.addSeparator()
         menu.addAction("改个名字", lambda: self._rename(cell))
+        menu.addAction(
+            "换个图标…", lambda checked=False, c=cell: self._pick_cell_icon(c)
+        )
+        if self._custom_icon(cell.path):
+            menu.addAction(
+                "用回默认图标", lambda checked=False, c=cell: self._clear_cell_icon(c)
+            )
         if cell.kind == "dock":
             menu.addAction("从下方移出", lambda: self._undock(cell))
         else:
@@ -3308,6 +3336,55 @@ class DeskBook(QWidget):
         self._save()
         self._icons = {}
         self.reload()
+
+    def _pick_cell_icon(self, cell):
+        """给这一颗挑一张图标（.ico/.png/.bmp/.jpg，或者带图标的 exe/dll）。"""
+        path = str(cell.path or "")
+        if not path:
+            return
+        current = self._custom_icon(path)
+        start = os.path.dirname(current) if current else (
+            os.path.dirname(path) if os.path.isdir(os.path.dirname(path)) else ""
+        )
+        picked = self._with_dialog(
+            lambda: QFileDialog.getOpenFileName(
+                self,
+                "给「%s」挑个图标" % (self._label_for(path) or os.path.basename(path.rstrip("\\/"))),
+                start,
+                "图标文件 (*.ico *.png *.bmp *.jpg *.jpeg *.exe *.dll *.icl);;所有文件 (*.*)",
+            )
+        )
+        if not picked:
+            return
+        file = str(picked[0] if isinstance(picked, (tuple, list)) else picked or "").strip()
+        if not file:
+            return
+        if not os.path.isfile(file):
+            self._flash("这个文件打不开")
+            return
+        icon = desk_icons.load_icon_file(file, 256)
+        if icon is None or icon.isNull():
+            self._flash("这个文件里没有能用的图标")
+            return
+        icons = self._data()["icons"]
+        icons[path] = file
+        self._save()
+        self._icons.pop(path, None)
+        self.reload()
+        self._flash("图标已换")
+
+    def _clear_cell_icon(self, cell):
+        """把这一颗换回它自己的图标。"""
+        path = str(cell.path or "")
+        icons = self._data().get("icons")
+        if not isinstance(icons, dict) or path not in icons:
+            self._flash("这一颗没换过图标")
+            return
+        icons.pop(path, None)
+        self._save()
+        self._icons.pop(path, None)
+        self.reload()
+        self._flash("已换回默认图标")
 
     def _ask_cell_name(self, cell, stem):
         """改名窗口：多行输入、输入即居中，光标在末尾，Ctrl+回车或「确定」提交。
