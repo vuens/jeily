@@ -1,0 +1,25 @@
+# 打包与运行产物
+build/
+dist/
+release/
+__pycache__/
+*.pyc
+
+# 运行期数据：配置、自动建出来的快捷方式、崩溃日志、来路记录
+deskbook.dat
+deskbook.lock
+deskbook.json
+shortcuts/
+board/
+moved.json
+crash.log
+*.log
+
+# 内部文档（含本机路径与运维细节，不对外）
+交接文档-*.md
+验收报告.md
+shots/*.png
+
+# 本地/临时
+*.zip
+.venv/
