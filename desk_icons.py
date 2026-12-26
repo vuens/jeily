@@ -411,6 +411,78 @@ def shell_default_icon(path) -> str:
     return ""
 
 
+def _url_fields(path) -> dict:
+    """读 .url（`[InternetShortcut]` 那套 ini）里的字段，键一律小写。
+
+    Steam / WeGame / 网页存出来的快捷方式都是这格式，图标写在
+    `IconFile=` + `IconIndex=` 两行里，Qt 的 QFileIconProvider 不认，会画成白纸。
+    """
+    out = {}
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith(("[", ";")) or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                out[key.strip().lower()] = value.strip()
+    except Exception:  # noqa: BLE001
+        return {}
+    return out
+
+
+def icon_from_file(ico, index: int = 0, size: int = 128):
+    """从 .ico / 带图标的 exe / dll 里按索引取一张指定尺寸的位图。"""
+    import ctypes
+    from ctypes import wintypes
+
+    if not ico or not os.path.isfile(str(ico)):
+        return None
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.PrivateExtractIconsW.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(wintypes.HICON),
+            ctypes.POINTER(wintypes.UINT),
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        user32.PrivateExtractIconsW.restype = wintypes.UINT
+        hicon = wintypes.HICON()
+        got = user32.PrivateExtractIconsW(
+            str(ico), int(index), int(size), int(size), ctypes.byref(hicon), None, 1, 0
+        )
+        if not got or not hicon:
+            return None
+        try:
+            return _hicon_to_pixmap(hicon, int(size))
+        finally:
+            _destroy_icon(hicon)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def url_icon(path, size: int = 128):
+    """.url 的图标：按它自己写的 IconFile / IconIndex 抠，抠不到退回系统图标。"""
+    fields = _url_fields(path)
+    ico = os.path.expandvars(str(fields.get("iconfile") or "").strip())
+    if ico and not os.path.isfile(ico):
+        # 有些游戏把图标写在安装目录里，程序卸了/盘挪了就剩个失效路径
+        ico = ""
+    try:
+        index = int(str(fields.get("iconindex") or "0").strip() or 0)
+    except Exception:  # noqa: BLE001
+        index = 0
+    pix = icon_from_file(ico, index, max(64, int(size)))
+    if pix is not None and not pix.isNull():
+        return pix
+    # 没写图标 / 图标文件没了：问系统要这个 .url 的图标（一般是浏览器那张）
+    return jumbo_icon(path, max(64, int(size)))
+
+
 def icon_for(path, no_arrow: bool = False):
     """按路径取 QIcon：开了「隐藏小箭头」就走 JUMBO，否则用 Qt 那套。"""
     if is_shell_path(path):
@@ -427,6 +499,15 @@ def icon_for(path, no_arrow: bool = False):
     icon = None
     low = str(path).lower()
     is_link = low.endswith((".lnk", ".url"))
+    if low.endswith(".url"):
+        # .url 必须先按 IconFile 抠：QFileIconProvider 对 InternetShortcut 只会给白纸，
+        # 而且它返回的不是 null，老代码会当场 return 掉，图标就永远补不回来
+        try:
+            pix = url_icon(path, 128)
+            if pix is not None and not pix.isNull():
+                return QIcon(pix)
+        except Exception:  # noqa: BLE001
+            pass
     if is_link:
         # 快捷方式（.lnk / .url）：先按它指向的东西取图标。
         # 为什么不走 jumbo：SHGetFileInfo 给 .lnk 的系统图标索引常常是"白纸 + 小箭头"

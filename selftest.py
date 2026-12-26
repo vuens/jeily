@@ -2248,6 +2248,65 @@ def run_selftest(cfg) -> bool:
     chk("复制进来的不记来路、也不会被搬走",
         _dnd.restore_moved(_origin) is None and os.path.exists(_origin), "")
 
+    # ---- 34b) 面板里的图标能拖回资源管理器 / 右键还回原位；.url 按 IconFile 取图标
+    import desk_icons as _di
+
+    _urlp = os.path.join(_home, "图标.url")
+    with open(_urlp, "w", encoding="utf-8") as _fh:
+        _fh.write(
+            "[InternetShortcut]\nURL=https://example.com\n"
+            "IconFile=C:\\Windows\\explorer.exe\nIconIndex=0\n"
+        )
+    _upix = _di.url_icon(_urlp, 128)
+    chk(".url（InternetShortcut）按自己的 IconFile/IconIndex 抠图标，不再是白纸",
+        _upix is not None and not _upix.isNull() and _upix.width() >= 64,
+        "%r" % (("空" if _upix is None else (_upix.width(), _upix.height())),))
+
+    _saved_items2 = list(book.cfg.get("items") or [])
+    _saved_dock2 = list(book.cfg.get("dock") or [])
+    _out_file = os.path.join(_home, "拖出去.txt")
+    open(_out_file, "w", encoding="utf-8").write("o")
+    book.cfg["items"] = list(_saved_items2) + [_out_file]
+    book._set_page_of(_out_file, 0)
+    book.reload()
+    chk("拖出判定：拖到面板外面才算「还给资源管理器」，面板里面不算",
+        book._drag_out_armed(book.mapToGlobal(QPoint(book.width() + 90, book.height() + 90)))
+        is True
+        and book._drag_out_armed(book.mapToGlobal(QPoint(6, 6))) is False, "")
+    book._drag_out = True
+    chk("已经在往外拖的时候不叠第二次拖出",
+        book._drag_out_armed(book.mapToGlobal(QPoint(book.width() + 90, 6))) is False, "")
+    book._drag_out = False
+    _elsewhere = os.path.join(_home, "拖到别处.txt")
+    _shutil.move(_out_file, _elsewhere)
+    _dnd.note_moved(_out_file, _elsewhere)
+    book._after_drag_out(_out_file, True)
+    chk("拖出去、原件真被搬走了 → 面板里这一格撤掉，来路记录也一起清",
+        _out_file not in (book.cfg.get("items") or [])
+        and _out_file not in (book.cfg.get("dock") or [])
+        and _out_file not in _dnd.load_moved(), str(_dnd.load_moved()))
+
+    _back_src = os.path.join(_home, "还回来.txt")
+    _back_in = os.path.join(_home, "还回来-进来.txt")
+    open(_back_src, "w", encoding="utf-8").write("b")
+    _shutil.move(_back_src, _back_in)
+    _dnd.note_moved(_back_in, _back_src)
+    book.cfg["items"] = list(book.cfg.get("items") or []) + [_back_in]
+    book._set_page_of(_back_in, 0)
+    book.reload()
+    chk("右键菜单认得出「这一项是搬进来的」，给出原位置",
+        book._moved_origin(_back_in) == _back_src, book._moved_origin(_back_in))
+    _target_cell = next((c for c in book._cells if c.path == _back_in), None)
+    book._restore_cell(_target_cell)
+    chk("右键「还回原来的位置」：原件回到原处、面板里撤掉、来路记录清空",
+        _target_cell is not None and os.path.exists(_back_src)
+        and not os.path.exists(_back_in)
+        and _back_in not in (book.cfg.get("items") or [])
+        and _back_in not in _dnd.load_moved(), str(_back_src))
+    book.cfg["items"] = _saved_items2
+    book.cfg["dock"] = _saved_dock2
+    book.reload()
+
     _bw = _dw.DesktopWindow(dict(fake_win_cfg, cols=2, rows=2, items=[]))
     _bw.show()
     _QT.qWait(120)
@@ -2624,13 +2683,21 @@ def run_selftest(cfg) -> bool:
             and _move_top.get("MUIVerb") == "移动到 Jeily"
             and _move_top.get("ExtendedSubCommandsKey") == "JeilyPages\\move",
             "copy=%s move=%s" % (_copy_top.get("MUIVerb"), _move_top.get("MUIVerb")))
-        chk("就两项：文件挂 *、文件夹挂 Directory、快捷方式挂 lnkfile（各命中一次，永远是两行）",
+        chk("就两项：文件挂 *、文件夹挂 Directory、快捷方式挂 lnkfile、网址快捷方式挂 InternetShortcut",
             _reg(r"Software\Classes\*\shell\JeilyCopyToJeily").get("MUIVerb") == "复制到 Jeily"
             and _reg(r"Software\Classes\*\shell\JeilyMoveToJeily").get("MUIVerb") == "移动到 Jeily"
             and bool(_reg(r"Software\Classes\Directory\shell\JeilyCopyToJeily"))
             and bool(_reg(r"Software\Classes\Directory\shell\JeilyMoveToJeily"))
             and bool(_reg(r"Software\Classes\lnkfile\shell\JeilyCopyToJeily"))
-            and bool(_reg(r"Software\Classes\lnkfile\shell\JeilyMoveToJeily")), "")
+            and bool(_reg(r"Software\Classes\lnkfile\shell\JeilyMoveToJeily"))
+            and _reg(r"Software\Classes\InternetShortcut\shell\JeilyCopyToJeily").get("MUIVerb")
+            == "复制到 Jeily"
+            and _reg(r"Software\Classes\InternetShortcut\shell\JeilyMoveToJeily").get("MUIVerb")
+            == "移动到 Jeily", "")
+        chk(".url 走 InternetShortcut（* 上登记的动词在 .url 上一项都不显示，实测）",
+            not _reg(r"Software\Classes\InternetShortcut\shell\JeilyCopyToJeily").get("AppliesTo")
+            and _reg(r"Software\Classes\InternetShortcut\shell\JeilyCopyToJeily").get(
+                "ExtendedSubCommandsKey") == "JeilyPages\\copy", "")
         chk("* 上那条用 AppliesTo 把快捷方式排掉（不然跟 lnkfile 撞成两遍，实测只有这个写法有效）",
             _reg(r"Software\Classes\*\shell\JeilyCopyToJeily").get("AppliesTo") == 'System.FileExtension:~<>".lnk"'
             and _reg(r"Software\Classes\*\shell\JeilyMoveToJeily").get("AppliesTo") == 'System.FileExtension:~<>".lnk"'

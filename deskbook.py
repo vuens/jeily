@@ -17,6 +17,7 @@ import time
 
 from PyQt6.QtCore import (
     QEvent,
+    QMimeData,
     QPoint,
     QRect,
     QRectF,
@@ -29,6 +30,7 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QCursor,
+    QDrag,
     QFont,
     QFontMetrics,
     QGuiApplication,
@@ -331,6 +333,12 @@ class DeskCell(QWidget):
         self.name = str(name or "")
         self.setToolTip(self._tip())
         self.update()
+
+    def reset_press(self):
+        """这次按下作废（比如已经被拖到面板外面、交给资源管理器了），抬手时别再开程序。"""
+        self._press = None
+        self._dragging = False
+        self._no_launch = False
 
     def _dock_pixmap(self):
         """底排图标专用：裁掉图标文件自带的透明边再铺满格子。
@@ -2487,6 +2495,10 @@ class DeskBook(QWidget):
     def drag_move(self, pos):
         if self._ghost is None:
             return
+        if self._drag_out_armed(pos):
+            # 已经拖出面板窗口了：这次不再排序，改成往资源管理器 / 桌面里拖（等于还回去）
+            self._begin_drag_out(self._drag_cell, pos)
+            return
         local = self.mapFromGlobal(pos)
         self._ghost.move(
             local.x() - self._ghost.width() // 2, local.y() - self._ghost.height() // 2
@@ -2518,6 +2530,83 @@ class DeskBook(QWidget):
                 self._marker.raise_()
             else:
                 self._marker.hide()
+
+    def _drag_out_armed(self, pos) -> bool:
+        """鼠标整颗拖出面板窗口了没有：拖出去就当「把这一项还给资源管理器」。"""
+        if getattr(self, "_drag_out", False):
+            return False                       # 已经在拖，别叠第二次
+        try:
+            return not self.frameGeometry().contains(QPoint(pos))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _begin_drag_out(self, cell, pos):
+        """把面板里这一项拖到资源管理器 / 桌面上：落到哪儿就在哪儿，面板里这一格随之撤掉。
+
+        走的是系统拖放（mime = 文件本身），所以桌面、任何文件夹都能接，
+        资源管理器自己负责搬运；搬完（原件不在了）再把这一格从面板清掉。
+        """
+        path = str(getattr(cell, "path", "") or "")
+        pix = cell.grab() if cell is not None else None
+        self._drag_cell = None
+        self._clear_drag_visuals()
+        if cell is not None:
+            cell.reset_press()
+        if not path or desk_icons.is_shell_path(path) or not os.path.exists(path):
+            self._flash("这一项不是本机文件，拖不出去")
+            return
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(path)])
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        if pix is not None and not pix.isNull():
+            side = max(24, min(int(self._vw), int(self._dvw)))
+            ghost = pix.scaled(
+                side,
+                side,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            drag.setPixmap(ghost)
+            drag.setHotSpot(QPoint(ghost.width() // 2, ghost.height() // 2))
+        self._drag_out = True
+        try:
+            result = drag.exec(Qt.DropAction.MoveAction)
+        finally:
+            self._drag_out = False
+        # 资源管理器那边是异步搬文件的：稍等一下再看原件还在不在，别当场判断
+        QTimer.singleShot(
+            300,
+            lambda p=path, moved=(result == Qt.DropAction.MoveAction): self._after_drag_out(p, moved),
+        )
+
+    def _after_drag_out(self, path, moved):
+        """拖出去的收尾：文件真被搬走了，就把这一格从面板上撤掉（来路记录一起清）。"""
+        path = str(path or "")
+        if not path:
+            return
+        if os.path.exists(path):
+            if moved:
+                self._flash("那边没接住，这一项还在面板上")
+            return
+        data = self._data()
+        data["items"] = [p for p in (data.get("items") or []) if str(p) != path]
+        data["dock"] = [p for p in (data.get("dock") or []) if str(p) != path]
+        data["hidden"] = [p for p in (data.get("hidden") or []) if str(p) != path]
+        (data.get("offsets") or {}).pop(path, None)
+        pages = data.get("item_pages")
+        if isinstance(pages, dict):
+            pages.pop(path.lower(), None)
+        try:
+            back = desk_dnd.load_moved()
+            if path in back:
+                back.pop(path, None)       # 已经拖到别处去了，来路作废
+                desk_dnd._save_moved(back)
+        except Exception:  # noqa: BLE001
+            pass
+        self._save()
+        self.reload()
+        self._flash("已拖回资源管理器")
 
     def _dock_offset(self):
         """底排图标整体居中：槽位按「列数 × 底排格宽」预留，图标少的时候居中摆。"""
@@ -2888,6 +2977,11 @@ class DeskBook(QWidget):
                 label, lambda v=verb, p=str(cell.path or ""): self._run_cell_verb(p, v)
             )
         menu.addAction("打开所在位置", lambda: self._reveal(cell.path))
+        if self._moved_origin(cell.path):
+            # 当初是「移动」搬进来的：给一个一键还回原位（原件回桌面，面板里撤掉）
+            menu.addAction(
+                "还回原来的位置", lambda checked=False, c=cell: self._restore_cell(c)
+            )
         menu.addSeparator()
         menu.addAction("改个名字", lambda: self._rename(cell))
         if cell.kind == "dock":
@@ -3297,6 +3391,36 @@ class DeskBook(QWidget):
             sc.activated.connect(lambda: dlg.done(1))
         dlg._name_edit = edit
         return dlg, edit
+
+    def _moved_origin(self, path) -> str:
+        """这一项是不是当初「移动」搬进来的？是就返回它原来的位置，否则空串。"""
+        path = str(path or "")
+        if not path or desk_icons.is_shell_path(path):
+            return ""
+        try:
+            return str(desk_dnd.load_moved().get(path) or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _restore_cell(self, cell):
+        """把搬进来的这一项还回原来的位置（桌面上那份就回来了），面板里同时撤掉。"""
+        path = str(cell.path or "")
+        back = desk_dnd.restore_moved(path)
+        if not back:
+            self._flash("这一项不是搬进来的，还不了")
+            return
+        data = self._data()
+        data["items"] = [p for p in (data.get("items") or []) if str(p) != path]
+        data["dock"] = [p for p in (data.get("dock") or []) if str(p) != path]
+        data["hidden"] = [p for p in (data.get("hidden") or []) if str(p) != path]
+        (data.get("offsets") or {}).pop(path, None)
+        pages = data.get("item_pages")
+        if isinstance(pages, dict):
+            pages.pop(path.lower(), None)
+        self._save()
+        self.clear_selection()
+        self.reload()
+        self._flash("已还回 %s" % (os.path.dirname(back) or back))
 
     def _hide_item(self, cell):
         data = self._data()
@@ -3849,6 +3973,8 @@ class DeskBook(QWidget):
         if any((self._menu_open, self._dialog_open, self._band_active,
                 self._title_editing, self._drag_in)) or self._resize is not None:
             return False
+        if getattr(self, "_drag_out", False):
+            return False                     # 正往桌面拖图标，别在半路上把面板收起
         try:
             from PyQt6.QtWidgets import QApplication
 

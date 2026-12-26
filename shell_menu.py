@@ -1,4 +1,4 @@
-"""资源管理器右键菜单：文件 / 文件夹 / 快捷方式上多出「复制到 Jeily ▸ 页名」「移动到 Jeily ▸ 页名」两项。
+r"""资源管理器右键菜单：文件 / 文件夹 / 快捷方式 / 网址快捷方式上多出「复制到 Jeily ▸ 页名」「移动到 Jeily ▸ 页名」两项。
 
 做法是**纯注册表**的级联菜单（Vista 以后的 ExtendedSubCommandsKey），不写 shell 扩展 DLL。
 
@@ -13,6 +13,10 @@
   同 key 双挂虽只算一项，却是点不动的死项）。所以 `*` 上那条用
   `AppliesTo = System.FileExtension:~<>".lnk"` 把快捷方式排掉（实测：lnk 上不出现、txt 上照旧），
   快捷方式交给 `lnkfile` 那套接管。`<>`/`NOT` 的别的写法实测无效，别乱改这一行。
+- 网址快捷方式（`.url`）**不吃 `*` 这一套**：`.url` 的类名是 `InternetShortcut`，
+  它自己带 `shell\CLSID`，`*` 上登记的动词在它上面一项都不显示（2026-12-27 实测：
+  同一个 `.url` 上 `*`/`AppliesTo` 全不出现，挂到 `InternetShortcut` 下才有）。
+  所以第四个挂点就是 `InternetShortcut`，`.url`（Steam 游戏、网页那种）也能复制/移动。
 - 老版本还多一项「添加到捷易理」（挂 `*`），`install()` 会顺手清掉。
 
 页名、页数一变就重写一遍（`sync`），所以子菜单里的名字跟面板标签页一致；
@@ -30,12 +34,13 @@ MOVE_LABEL = "移动到 Jeily"
 ADD_LABEL = "添加到 Jeily"
 SUB_ROOT = r"Software\Classes\JeilyPages"
 MENU_ROOT = r"Software\Classes"
-# 文件挂 *、文件夹挂 Directory、快捷方式挂 lnkfile（三处各自命中一次，菜单里永远是两行）
-TARGETS = ("*", "Directory", "lnkfile")
+# 文件挂 *、文件夹挂 Directory、快捷方式挂 lnkfile、网址快捷方式挂 InternetShortcut
+# （四类各自只命中一次，菜单里永远是两行；.url 不吃 * 这套，见文件头实测）
+TARGETS = ("*", "Directory", "lnkfile", "InternetShortcut")
 # * 上那条要把快捷方式排掉，不然跟 lnkfile 撞成两遍（实测只有这个写法有效）
 FILES_ONLY = 'System.FileExtension:~<>".lnk"'
 # 老版本留下的「添加到」
-STALE_TARGETS = ("*", "Directory", "lnkfile")
+STALE_TARGETS = ("*", "Directory", "lnkfile", "InternetShortcut")
 # 每个选中项各调一次命令（每次 %1 带一个文件）；用 %* 一次全传是行不通的
 MULTI_MODEL = "Document"
 
