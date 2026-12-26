@@ -1,15 +1,20 @@
-"""资源管理器右键菜单：文件 / 文件夹上多出「复制到捷易理 ▸ 页名」「移动到捷易理 ▸ 页名」。
+"""资源管理器右键菜单：文件 / 文件夹上多出「复制到捷易理 ▸ 页名」「移动到捷易理 ▸ 页名」两项。
 
 做法是**纯注册表**的级联菜单（Vista 以后的 ExtendedSubCommandsKey），不写 shell 扩展 DLL。
 
-**挂在哪、为什么这么挂**（2026-12-26 用探针动词实测出来的，改之前先看这段）：
+**挂在哪、为什么这么挂**（2026-12-26 两轮探针动词实测，改之前先看这段）：
 - 静态动词的命令行只认 `%1`；`%*` 在注册表里根本不展开（一级项、级联子项都一样）。
 - 多选靠 `MultiSelectModel=Document`：shell 对每个选中项各调一次，每次 `%1` 一个文件。
-- **`.lnk` 必须挂在 `lnkfile` 下**。挂在 `*` 下时 shell 会把快捷方式解析成它指向的 exe，
-  而且多选只给第一个（实测：选 3 个 lnk 只来一次 `…\douyin.exe`）——这正是「多选只动一个」
-  的老毛病。挂到 `lnkfile` 下就一次一个 `.lnk` 路径，三个都来。
-- 普通文件还是挂 `*`（lnk 上也会看到那一项，但它的名字是「添加到捷易理」，跟复制/移动分得开，
-  而且移动时对程序只建快捷方式，不会真把 exe 搬走）。
+- `*` **不作用于文件夹**，文件夹只认 `Directory`。
+- 只挂 `*` + `Directory` 两项，菜单里就永远是两行：普通文件、文件夹、快捷方式各一套。
+- 快捷方式（.lnk）挂在 `*` 下时，shell 交给命令的是**它指向的程序**（实测：桌面上一个
+  WeChat 快捷方式 → `D:\Program Files\Tencent\WeChat\Weixin.exe`）。所以快捷方式上的
+  「复制/移动到」按程序处理：面板里图标直指程序本体，原快捷方式不动——功能一样，还少一层跳转。
+- 曾经为了让 .lnk 拿到快捷方式自身路径，把它另挂在 `lnkfile` 下；一旦同一 key 同时挂在
+  `*` 和 `lnkfile`，菜单里虽然只出现一项（Verbs 计数 = 1），但点下去命令不执行——死项。
+  所以**不要再双挂**，也不要再加 `lnkfile`。
+- `AppliesTo`（`NOT System.FileExtension:=".lnk"`）实测排除不掉快捷方式，别指望它。
+- 老版本还多一项「添加到捷易理」（挂 `*`）和 `lnkfile` 上的复制/移动，`install()` 会顺手清掉。
 
 页名、页数一变就重写一遍（`sync`），所以子菜单里的名字跟面板标签页一致；
 删掉页就少一项，改了名立刻换新名。要撤销就 `remove()`，把自己写的键清干净。
@@ -26,12 +31,10 @@ MOVE_LABEL = "移动到捷易理"
 ADD_LABEL = "添加到捷易理"
 SUB_ROOT = r"Software\Classes\JeilyPages"
 MENU_ROOT = r"Software\Classes"
-# 复制/移动：文件夹 + 快捷方式（lnkfile 单独挂，见文件头说明）
-TARGETS = ("Directory", "lnkfile")
-# 普通文件：只挂一个「添加到」，反正不是快捷方式的都要先建快捷方式再进面板
-ADD_TARGETS = ("*",)
-# 老版本这两行挂在 * 下，卸载/重装时要顺手清掉
-LEGACY_TARGETS = ("*",)
+# 就两项，挂这两处：普通文件 + 文件夹（快捷方式在 * 下交给它指向的程序）
+TARGETS = ("*", "Directory")
+# 老版本留下的：lnkfile 上的复制/移动、* 上的「添加到」
+STALE_TARGETS = ("lnkfile",)
 # 每个选中项各调一次命令（每次 %1 带一个文件）；用 %* 一次全传是行不通的
 MULTI_MODEL = "Document"
 
@@ -95,20 +98,32 @@ def _set(root, path, name, value):
 
 
 def _verbs():
-    """(操作, 一级项 key, 文案, 挂在哪些位置)。"""
+    """(操作, 一级项 key, 文案, 挂在哪些位置)。只有复制、移动两项。"""
     return (
         ("copy", COPY_KEY, COPY_LABEL, TARGETS),
         ("move", MOVE_KEY, MOVE_LABEL, TARGETS),
-        ("add", ADD_KEY, ADD_LABEL, ADD_TARGETS),
     )
+
+
+def _cleanup_stale() -> None:
+    """清掉老版本的登记：lnkfile 上的复制/移动、* 上的「添加到」。"""
+    import winreg
+
+    for key_name in (COPY_KEY, MOVE_KEY):
+        for target in STALE_TARGETS:
+            _delete_tree(winreg.HKEY_CURRENT_USER, "%s\\%s\\shell\\%s" % (MENU_ROOT, target, key_name))
+    for target in TARGETS + STALE_TARGETS:
+        _delete_tree(winreg.HKEY_CURRENT_USER, "%s\\%s\\shell\\%s" % (MENU_ROOT, target, ADD_KEY))
+    _delete_tree(winreg.HKEY_CURRENT_USER, "%s\\add" % SUB_ROOT)
 
 
 def remove() -> None:
     import winreg
 
     for _op, key_name, _label, targets in _verbs():
-        for target in tuple(targets) + LEGACY_TARGETS:
+        for target in tuple(targets) + STALE_TARGETS:
             _delete_tree(winreg.HKEY_CURRENT_USER, "%s\\%s\\shell\\%s" % (MENU_ROOT, target, key_name))
+    _cleanup_stale()
     for op in ("copy", "move", "add"):
         _delete_tree(winreg.HKEY_CURRENT_USER, "%s\\%s" % (SUB_ROOT, op))
 
@@ -132,6 +147,7 @@ def install(pages) -> None:
     names = [str(n) for n in (pages or []) if str(n).strip()] or ["捷易理"]
     prefix = _exe_parts()
     exe_for_icon = sys.executable if getattr(sys, "frozen", False) else ""
+    _cleanup_stale()
     for op, key_name, label, targets in _verbs():
         for target in targets:
             base = "%s\\%s\\shell\\%s" % (MENU_ROOT, target, key_name)

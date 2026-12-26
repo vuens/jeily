@@ -2624,17 +2624,17 @@ def run_selftest(cfg) -> bool:
             and _move_top.get("MUIVerb") == "移动到捷易理"
             and _move_top.get("ExtendedSubCommandsKey") == "JeilyPages\\move",
             "copy=%s move=%s" % (_copy_top.get("MUIVerb"), _move_top.get("MUIVerb")))
-        chk("文件夹挂 Directory、快捷方式挂 lnkfile（挂 * 的话 shell 会把 lnk 解析成目标 exe）",
-            bool(_reg(r"Software\Classes\Directory\shell\JeilyCopyToJeily"))
-            and bool(_reg(r"Software\Classes\lnkfile\shell\JeilyMoveToJeily"))
-            and bool(_reg(r"Software\Classes\lnkfile\shell\JeilyCopyToJeily")), "")
-        chk("普通文件用「添加到捷易理」（挂在 * 下，名字跟复制/移动分得开）",
-            _reg(r"Software\Classes\*\shell\JeilyAddToJeily").get("MUIVerb") == "添加到捷易理"
-            and _reg(r"Software\Classes\*\shell\JeilyAddToJeily").get("ExtendedSubCommandsKey")
-            == "JeilyPages\\add", "")
-        chk("复制/移动不再挂 *（免得快捷方式菜单里冒出只动一个的坏项）",
-            not _reg(r"Software\Classes\*\shell\JeilyCopyToJeily")
-            and not _reg(r"Software\Classes\*\shell\JeilyMoveToJeily"), "")
+        chk("就两项：复制/移动各挂 * 和 Directory 两处（* 管文件，Directory 管文件夹）",
+            _reg(r"Software\Classes\*\shell\JeilyCopyToJeily").get("MUIVerb") == "复制到捷易理"
+            and _reg(r"Software\Classes\*\shell\JeilyMoveToJeily").get("MUIVerb") == "移动到捷易理"
+            and bool(_reg(r"Software\Classes\Directory\shell\JeilyCopyToJeily"))
+            and bool(_reg(r"Software\Classes\Directory\shell\JeilyMoveToJeily")), "")
+        chk("不再有第三项「添加到捷易理」，lnkfile 上也不再挂（双挂会变成点不动的死项）",
+            not _reg(r"Software\Classes\*\shell\JeilyAddToJeily")
+            and not _reg(r"Software\Classes\lnkfile\shell\JeilyAddToJeily")
+            and not _reg(r"Software\Classes\lnkfile\shell\JeilyCopyToJeily")
+            and not _reg(r"Software\Classes\lnkfile\shell\JeilyMoveToJeily")
+            and not _reg(r"Software\Classes\JeilyPages\add"), "")
         _sub = _reg(r"Software\Classes\JeilyPages\copy\shell\02")
         _sub_cmd = _reg(r"Software\Classes\JeilyPages\copy\shell\02\command").get("", "")
         chk("子菜单一项一页，页名跟标签页一致（第 2 项＝「常用」）",
@@ -2644,7 +2644,7 @@ def run_selftest(cfg) -> bool:
             and _sub_cmd.rstrip().endswith('"%1"') and "%*" not in _sub_cmd,
             _sub_cmd[-80:])
         chk("多选走 Document 模型（shell 对每个选中项各调一次，%1 各带各的路径）",
-            _reg(r"Software\Classes\lnkfile\shell\JeilyCopyToJeily").get("MultiSelectModel") == "Document"
+            _reg(r"Software\Classes\*\shell\JeilyCopyToJeily").get("MultiSelectModel") == "Document"
             and _sub.get("MultiSelectModel") == "Document", "")
         shell_menu.install(["只一页"])
         chk("页名改了重写一遍：子菜单跟着变成新名字，多出来的页项被删掉",

@@ -117,7 +117,8 @@ def _parse_page_cmd(argv):
     """资源管理器右键菜单调过来的 `--jyl-add <copy|move|add> <页号> <路径…>`。
 
     返回 {"op":…, "page":…, "paths":[…]}；不是这种调用就返回 None。
-    三种操作：copy=复制到、move=移动到、add=添加到（普通文件走这个）。
+    三种操作：copy=复制到、move=移动到（菜单只出这两项）；add 是老版本「添加到」的入口，
+    还认（老命令行不至于失效），但菜单里已经不再生成。
     """
     args = list(argv)
     for pos, arg in enumerate(args):
