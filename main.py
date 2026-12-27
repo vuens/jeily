@@ -1232,11 +1232,45 @@ def _install_crash_log() -> None:
 _CRASH_FH = None
 
 
+def _menu_allowed() -> bool:
+    """能不能改资源管理器右键菜单：只有装好的打包版、默认数据目录才算数。
+
+    源码调试和自检都会带 JEILY_DATA 指到临时目录，它们要是去写 HKCU，
+    用户装好的菜单就会被改成调试用的页名 + 沙箱里的 python（2026-12-27 真踩过）。
+    """
+    if not getattr(sys, "frozen", False):
+        return False
+    override = str(os.environ.get("JEILY_DATA") or os.environ.get("JIEYILI_DATA") or "").strip()
+    return not override
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv if argv is None else argv)
     flags = {a.lower() for a in argv[1:]}
+    # 只有装好的打包版（且默认数据目录）才有资格改右键菜单；别的进程只读不写
+    try:
+        import shell_menu as _sm
+
+        _sm.allow(_menu_allowed())
+    except Exception:
+        pass
     if "--version" in argv:
         print("%s %s" % (APP_ID, APP_VERSION))
+        return 0
+
+    if "--jyl-menu-sync" in flags:
+        # 就地按当前页名把右键菜单重写一遍（不启动界面，修菜单不用先关程序）
+        import shell_menu
+
+        names = shell_menu.page_names(load_config())
+        shell_menu.install(names, force=True)
+        print("右键菜单已按当前页名重写：%s" % "、".join(names))
+        return 0
+    if "--jyl-menu-remove" in flags:
+        import shell_menu
+
+        shell_menu.remove(force=True)
+        print("右键菜单已移除")
         return 0
 
     # ---- 服务模式（由 SCM 调用，绝不能走到下面的 GUI 路径）

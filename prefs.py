@@ -602,6 +602,9 @@ class PrefsDialog(QDialog):
         """装上 / 撤掉资源管理器右键菜单（文件、文件夹各一份，纯注册表，不装 DLL）。"""
         import shell_menu
 
+        if not shell_menu.enabled():
+            self.shell_lbl.setText("这个进程改不了真菜单：源码调试 / 临时数据目录一律不写注册表")
+            return
         try:
             if shell_menu.installed():
                 shell_menu.remove()

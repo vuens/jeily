@@ -2824,7 +2824,7 @@ def run_selftest(cfg) -> bool:
     import shell_menu
     import winreg
 
-    def _reg(path):
+    def _read_key(path):
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
                 out = {}
@@ -2840,27 +2840,41 @@ def run_selftest(cfg) -> bool:
         except OSError:
             return {}
 
+    def _reg(rel):
+        """相对当前菜单根读一键（自检跑在假根下，MENU_ROOT 会变）。"""
+        return _read_key(shell_menu.MENU_ROOT + "\\" + rel)
+
+    def _real_menu_snapshot():
+        """真实右键菜单的指纹：自检前后必须一模一样。"""
+        rels = []
+        for target in ("*", "Directory", "lnkfile", "InternetShortcut"):
+            for key_name in ("JeilyCopyToJeily", "JeilyMoveToJeily", "JeilyAddToJeily"):
+                rels.append(r"%s\shell\%s" % (target, key_name))
+        for op in ("copy", "move", "add"):
+            for i in range(1, 40):
+                rels.append(r"JeilyPages\%s\shell\%02d" % (op, i))
+                rels.append(r"JeilyPages\%s\shell\%02d\command" % (op, i))
+        return {rel: _read_key(r"Software\Classes\\" + rel) for rel in rels}
+
     _menu_pages = ["捷易理", "常用"]
 
-    # 自检写的是 HKCU 真实注册表：跑之前长什么样、跑完得原样装回去，
-    # 否则用户装好的右键菜单会被自检悄悄删掉（这一条以前真踩过）。
-    def _menu_sub_names(op):
-        out = []
-        for i in range(1, 40):
-            item = _reg(r"Software\Classes\JeilyPages\%s\shell\%02d" % (op, i))
-            if not item:
-                break
-            out.append(str(item.get("MUIVerb") or ""))
-        return out
-
-    _had_menu = shell_menu.installed()
-    _orig_pages = _menu_sub_names("copy") or None
-
-    shell_menu.remove()
-    shell_menu.install(_menu_pages)
+    # 自检只许写假根 HKCU\Software\JeilyMenuSelfTest 下，用户装好的菜单一个字节不动
+    # （以前直接写 HKCU\Software\Classes，把用户真实的右键菜单改成调试页名 + 沙箱 python，真踩过）
+    _real_before = _real_menu_snapshot()
+    _was_enabled = shell_menu.enabled()
     try:
-        _copy_top = _reg(r"Software\Classes\Directory\shell\JeilyCopyToJeily")
-        _move_top = _reg(r"Software\Classes\Directory\shell\JeilyMoveToJeily")
+        shell_menu.allow(False)
+        _wrote = shell_menu.install(["这段名字不该出现在任何人的右键菜单里"])
+        chk("剥掉写权限的进程（源码调试 / 临时数据目录）装了也白装：install 返回 False",
+            _wrote is False and shell_menu.installed() is False, "install→%r" % (_wrote,))
+    finally:
+        shell_menu.allow(_was_enabled)
+
+    with shell_menu.sandbox():
+        shell_menu.remove()
+        shell_menu.install(_menu_pages)
+        _copy_top = _reg(r"Directory\shell\JeilyCopyToJeily")
+        _move_top = _reg(r"Directory\shell\JeilyMoveToJeily")
         chk("右键菜单装上「复制到 Jeily」「移动到 Jeily」两行，走级联子菜单",
             _copy_top.get("MUIVerb") == "复制到 Jeily"
             and _copy_top.get("ExtendedSubCommandsKey") == "JeilyPages\\copy"
@@ -2869,30 +2883,28 @@ def run_selftest(cfg) -> bool:
             and _move_top.get("ExtendedSubCommandsKey") == "JeilyPages\\move",
             "copy=%s move=%s" % (_copy_top.get("MUIVerb"), _move_top.get("MUIVerb")))
         chk("就两项：文件挂 *、文件夹挂 Directory、快捷方式挂 lnkfile、网址快捷方式挂 InternetShortcut",
-            _reg(r"Software\Classes\*\shell\JeilyCopyToJeily").get("MUIVerb") == "复制到 Jeily"
-            and _reg(r"Software\Classes\*\shell\JeilyMoveToJeily").get("MUIVerb") == "移动到 Jeily"
-            and bool(_reg(r"Software\Classes\Directory\shell\JeilyCopyToJeily"))
-            and bool(_reg(r"Software\Classes\Directory\shell\JeilyMoveToJeily"))
-            and bool(_reg(r"Software\Classes\lnkfile\shell\JeilyCopyToJeily"))
-            and bool(_reg(r"Software\Classes\lnkfile\shell\JeilyMoveToJeily"))
-            and _reg(r"Software\Classes\InternetShortcut\shell\JeilyCopyToJeily").get("MUIVerb")
-            == "复制到 Jeily"
-            and _reg(r"Software\Classes\InternetShortcut\shell\JeilyMoveToJeily").get("MUIVerb")
-            == "移动到 Jeily", "")
+            _reg(r"*\shell\JeilyCopyToJeily").get("MUIVerb") == "复制到 Jeily"
+            and _reg(r"*\shell\JeilyMoveToJeily").get("MUIVerb") == "移动到 Jeily"
+            and bool(_reg(r"Directory\shell\JeilyCopyToJeily"))
+            and bool(_reg(r"Directory\shell\JeilyMoveToJeily"))
+            and bool(_reg(r"lnkfile\shell\JeilyCopyToJeily"))
+            and bool(_reg(r"lnkfile\shell\JeilyMoveToJeily"))
+            and _reg(r"InternetShortcut\shell\JeilyCopyToJeily").get("MUIVerb") == "复制到 Jeily"
+            and _reg(r"InternetShortcut\shell\JeilyMoveToJeily").get("MUIVerb") == "移动到 Jeily", "")
         chk(".url 走 InternetShortcut（* 上登记的动词在 .url 上一项都不显示，实测）",
-            not _reg(r"Software\Classes\InternetShortcut\shell\JeilyCopyToJeily").get("AppliesTo")
-            and _reg(r"Software\Classes\InternetShortcut\shell\JeilyCopyToJeily").get(
+            not _reg(r"InternetShortcut\shell\JeilyCopyToJeily").get("AppliesTo")
+            and _reg(r"InternetShortcut\shell\JeilyCopyToJeily").get(
                 "ExtendedSubCommandsKey") == "JeilyPages\\copy", "")
         chk("* 上那条用 AppliesTo 把快捷方式排掉（不然跟 lnkfile 撞成两遍，实测只有这个写法有效）",
-            _reg(r"Software\Classes\*\shell\JeilyCopyToJeily").get("AppliesTo") == 'System.FileExtension:~<>".lnk"'
-            and _reg(r"Software\Classes\*\shell\JeilyMoveToJeily").get("AppliesTo") == 'System.FileExtension:~<>".lnk"'
-            and not _reg(r"Software\Classes\lnkfile\shell\JeilyCopyToJeily").get("AppliesTo"), "")
+            _reg(r"*\shell\JeilyCopyToJeily").get("AppliesTo") == 'System.FileExtension:~<>".lnk"'
+            and _reg(r"*\shell\JeilyMoveToJeily").get("AppliesTo") == 'System.FileExtension:~<>".lnk"'
+            and not _reg(r"lnkfile\shell\JeilyCopyToJeily").get("AppliesTo"), "")
         chk("不再有第三项「添加到捷易理」",
-            not _reg(r"Software\Classes\*\shell\JeilyAddToJeily")
-            and not _reg(r"Software\Classes\lnkfile\shell\JeilyAddToJeily")
-            and not _reg(r"Software\Classes\JeilyPages\add"), "")
-        _sub = _reg(r"Software\Classes\JeilyPages\copy\shell\02")
-        _sub_cmd = _reg(r"Software\Classes\JeilyPages\copy\shell\02\command").get("", "")
+            not _reg(r"*\shell\JeilyAddToJeily")
+            and not _reg(r"lnkfile\shell\JeilyAddToJeily")
+            and not _reg(r"JeilyPages\add"), "")
+        _sub = _reg(r"JeilyPages\copy\shell\02")
+        _sub_cmd = _reg(r"JeilyPages\copy\shell\02\command").get("", "")
         chk("子菜单一项一页，页名跟标签页一致（第 2 项＝「常用」）",
             _sub.get("MUIVerb") == "常用", "muiverb=%r" % _sub.get("MUIVerb"))
         chk("子菜单命令带 --jyl-add、操作、页号，末尾用 \"%1\" 带一个文件",
@@ -2900,25 +2912,18 @@ def run_selftest(cfg) -> bool:
             and _sub_cmd.rstrip().endswith('"%1"') and "%*" not in _sub_cmd,
             _sub_cmd[-80:])
         chk("多选走 Document 模型（shell 对每个选中项各调一次，%1 各带各的路径）",
-            _reg(r"Software\Classes\*\shell\JeilyCopyToJeily").get("MultiSelectModel") == "Document"
+            _reg(r"*\shell\JeilyCopyToJeily").get("MultiSelectModel") == "Document"
             and _sub.get("MultiSelectModel") == "Document", "")
         shell_menu.install(["只一页"])
         chk("页名改了重写一遍：子菜单跟着变成新名字，多出来的页项被删掉",
-            _reg(r"Software\Classes\JeilyPages\copy\shell\01").get("MUIVerb") == "只一页"
-            and not _reg(r"Software\Classes\JeilyPages\copy\shell\02"), "")
-    finally:
+            _reg(r"JeilyPages\copy\shell\01").get("MUIVerb") == "只一页"
+            and not _reg(r"JeilyPages\copy\shell\02"), "")
         shell_menu.remove()
-    chk("撤掉之后注册表里干干净净，不会再出现在右键菜单里",
-        not shell_menu.installed()
-        and not _reg(r"Software\Classes\JeilyPages\copy\shell"), "")
-
-    # 用户原本装着就照原页名装回去（自检不该动他的右键菜单）
-    if _had_menu and _orig_pages:
-        shell_menu.install(_orig_pages)
-    chk("自检跑完把用户原来装着的右键菜单原样还回去",
-        (shell_menu.installed() if _had_menu else not shell_menu.installed())
-        and (not _had_menu or _menu_sub_names("copy") == _orig_pages),
-        "原来装着=%s 页项=%s" % (_had_menu, _orig_pages))
+        chk("撤掉之后注册表里干干净净，不会再出现在右键菜单里",
+            not shell_menu.installed()
+            and not _reg(r"JeilyPages\copy\shell"), "")
+    chk("自检全程没碰用户真实的右键菜单（前后指纹一模一样）",
+        _real_menu_snapshot() == _real_before, "")
 
     import main as _m
 

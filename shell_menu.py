@@ -23,6 +23,7 @@ r"""资源管理器右键菜单：文件 / 文件夹 / 快捷方式 / 网址快�
 删掉页就少一项，改了名立刻换新名。要撤销就 `remove()`，把自己写的键清干净。
 """
 
+import contextlib
 import os
 import sys
 
@@ -43,6 +44,38 @@ FILES_ONLY = 'System.FileExtension:~<>".lnk"'
 STALE_TARGETS = ("*", "Directory", "lnkfile", "InternetShortcut")
 # 每个选中项各调一次命令（每次 %1 带一个文件）；用 %* 一次全传是行不通的
 MULTI_MODEL = "Document"
+
+# 写不写注册表的总开关，外加「写到哪个根下」（自检用假根，绝不碰用户的真菜单）
+_ENABLED = True
+_SCOPE = ""
+
+
+def allow(flag) -> None:
+    """只有装好的打包版、且用的是默认数据目录，才允许改真实右键菜单。
+
+    2026-12-27 教训：自检和源码调试都在往 HKCU 真注册表里写，把用户装好的菜单
+    改成了「3 页、页名瞎、命令指向沙箱里的 python」——菜单全乱。现在这些进程
+    一律 allow(False)，自检再叠一层 set_scope 写到假根下。
+    """
+    global _ENABLED
+    _ENABLED = bool(flag)
+
+
+def enabled() -> bool:
+    return _ENABLED
+
+
+def scope() -> str:
+    return _SCOPE
+
+
+def set_scope(prefix: str = "") -> None:
+    """把所有注册表路径挪到 prefix 下（空＝真实 HKCU\\Software\\Classes）。"""
+    global MENU_ROOT, SUB_ROOT, _SCOPE
+    _SCOPE = str(prefix or "").strip("\\")
+    base = (_SCOPE + "\\") if _SCOPE else ""
+    MENU_ROOT = base + r"Software\Classes"
+    SUB_ROOT = base + r"Software\Classes\JeilyPages"
 
 
 def _exe_parts():
@@ -120,9 +153,11 @@ def _cleanup_stale() -> None:
     _delete_tree(winreg.HKEY_CURRENT_USER, "%s\\add" % SUB_ROOT)
 
 
-def remove() -> None:
+def remove(force=False) -> None:
     import winreg
 
+    if not (_ENABLED or force):
+        return
     for _op, key_name, _label, targets in _verbs():
         for target in targets:
             _delete_tree(winreg.HKEY_CURRENT_USER, "%s\\%s\\shell\\%s" % (MENU_ROOT, target, key_name))
@@ -132,8 +167,11 @@ def remove() -> None:
 
 
 def installed() -> bool:
+    """菜单是否真的装着（没开写权限的进程一律当没装，免得它去改）。"""
     import winreg
 
+    if not _ENABLED:
+        return False
     try:
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER, "%s\\%s\\shell\\%s" % (MENU_ROOT, "Directory", COPY_KEY)
@@ -143,10 +181,12 @@ def installed() -> bool:
         return False
 
 
-def install(pages) -> None:
+def install(pages, force=False) -> bool:
     """按当前页名重写一遍菜单（已经装了才需要调 sync）。"""
     import winreg
 
+    if not (_ENABLED or force):
+        return False
     names = [str(n) for n in (pages or []) if str(n).strip()] or ["Jeily"]
     prefix = _exe_parts()
     exe_for_icon = sys.executable if getattr(sys, "frozen", False) else ""
@@ -173,15 +213,32 @@ def install(pages) -> None:
             _set(winreg.HKEY_CURRENT_USER, item + "\\command", "", cmd)
             if exe_for_icon:
                 _set(winreg.HKEY_CURRENT_USER, item, "Icon", exe_for_icon)
+    return True
 
 
 def sync(pages) -> bool:
     """装了菜单才跟着页名更新；没装就什么都不做。"""
-    if not installed():
+    if not _ENABLED or not installed():
         return False
     try:
-        install(pages)
-        return True
+        return install(pages)
     except Exception as exc:  # noqa: BLE001
         print("右键菜单没跟上页名：%r" % (exc,), flush=True)
         return False
+
+
+@contextlib.contextmanager
+def sandbox(prefix=r"Software\JeilyMenuSelfTest"):
+    """自检用：把整套注册表操作挪到假根下，出来清干净，真菜单一个字节都不动。"""
+    old_scope, old_enabled = _SCOPE, _ENABLED
+    set_scope(prefix)
+    allow(True)
+    try:
+        yield
+    finally:
+        try:
+            remove(force=True)
+        except Exception:  # noqa: BLE001
+            pass
+        set_scope(old_scope)
+        allow(old_enabled)
