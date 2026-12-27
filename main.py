@@ -340,6 +340,7 @@ class App(QObject):
         # 也各管各的面板：第 i 枚开的就是第 i 块面板）
         self.pins: list = []
         self._panel_books: dict = {}   # 副按钮各自那块面板（用到才建）
+        self._pins_snapshot: list = [] # 上一次生效的任务栏清单（删副本时靠它认出删的是第几枚）
         self._last_pin = None          # 最近点的那一枚：面板弹在它正上方
         # 桌面窗口：摆在桌面上那几块自留地（主按钮配置里点「＋ 添加桌面窗口」加的）
         self.wins: list = []
@@ -402,26 +403,26 @@ class App(QObject):
         from deskbook import DeskBook
 
         cfg = load_panel(index, self.cfg)
-        box = {}
+        book = DeskBook(cfg, panel_index=index, root_cfg=self.cfg)
+        self._bind_panel(book, index)
+        self._panel_books[index] = book
+        return book
 
-        def _save(i=index, box=box):
-            book_ref = box.get("book")
-            if book_ref is not None:
-                save_panel(i, book_ref.cfg)
+    def _bind_panel(self, book, index: int):
+        """把一块面板绑到第 index 枚按钮上（落盘文件、快捷方式目录、齿轮入口一起绑）。"""
+        from desk_config import panel_shortcut_dir, save_panel
 
-        book = DeskBook(
-            cfg,
-            panel_index=index,
-            save_hook=_save,
-            shortcut_home=panel_shortcut_dir(index),
-            root_cfg=self.cfg,
-        )
-        box["book"] = book
+        index = max(0, int(index))
+        book.panel_index = index
+        book.shortcut_home = panel_shortcut_dir(index)
+
+        def _save(i=index, book_ref=book):
+            save_panel(i, book_ref.cfg)
+
+        book._save_hook = _save
         book.on_open_prefs = self._open_prefs
         book.pin_rect_provider = self._pin_rect
         book.pin_rects_provider = self._pin_rects
-        self._panel_books[index] = book
-        return book
 
     def _books_in_use(self):
         """已经建出来的面板（主 + 副本），用来「一次只留一块」。"""
@@ -466,6 +467,79 @@ class App(QObject):
                     shutil.rmtree(folder, ignore_errors=True)
         except Exception:
             pass
+
+    def _close_panel_book(self, book):
+        """收掉一块面板窗口，但不碰它的配置文件（面板要整体前移时用）。"""
+        try:
+            book.close()
+        except Exception:
+            pass
+        try:
+            book.deleteLater()
+        except Exception:
+            pass
+
+    def _recycle_panel_dir(self, index: int):
+        """把 shortcuts\\副本N 整个丢回收站（捞得回来）。"""
+        try:
+            from desk_config import shortcut_dir
+
+            folder = os.path.join(shortcut_dir(), "副本%d" % index)
+            if not os.path.isdir(folder):
+                return
+            from desk_dnd import recycle
+
+            if not recycle(folder):
+                shutil.rmtree(folder, ignore_errors=True)
+        except Exception:
+            pass
+
+    def _prune_panels(self, pins):
+        """副本被删掉了：它那块面板连 shortcuts\\副本N 一起收掉，后面的整块往前挪一位。
+
+        按钮本身没有 id，位置就是它的身份：拿「清单前后只差一项」判断删的是第几枚。
+        """
+        from desk_config import MAX_PANELS, drop_panel, shift_panels
+
+        old = list(getattr(self, "_pins_snapshot", None) or [])
+        new = [dict(p) for p in (pins or [])]
+        deleted = None
+        if old and len(new) < len(old):
+            for k in range(len(old)):
+                if old[:k] + old[k + 1:] == new:
+                    deleted = k
+                    break
+            if deleted is None:
+                deleted = len(new)          # 认不出来就当删的是最后那一枚
+        self._pins_snapshot = new
+        if deleted is None or deleted <= 0:
+            return
+        # 先把它自己的东西收回回收站，再把后面的挪上来
+        try:
+            drop_panel(deleted)
+        except Exception:
+            pass
+        self._recycle_panel_dir(deleted)
+        try:
+            shift_panels(deleted)
+        except Exception:
+            pass
+        books = dict(self._panel_books)
+        self._panel_books.clear()
+        for index, book in sorted(books.items()):
+            if index < deleted:
+                self._panel_books[index] = book
+            elif index == deleted:
+                self._close_panel_book(book)
+            else:
+                self._bind_panel(book, index - 1)
+                self._panel_books[index - 1] = book
+        # 挪完最后一份是重复的，收掉
+        try:
+            drop_panel(MAX_PANELS - 1)
+        except Exception:
+            pass
+        self._recycle_panel_dir(MAX_PANELS - 1)
 
     def _pin_rects(self):
         """所有露着的小方块（主 + 副本）：点哪一个都不算「点面板外面」。"""
@@ -646,8 +720,7 @@ class App(QObject):
         if not any(pin.get("place") for pin in pins) and not self.pins:
             return                  # 全关着、也没建过半枚：别为了关掉去加载模块
         if prune:
-            for index in [i for i in self._panel_books if i >= len(pins)]:
-                self._drop_panel(index)
+            self._prune_panels(pins)
         self._ensure_pins(len(pins))
         for order, (widget, pin) in enumerate(zip(self.pins, pins)):
             widget.priority = order

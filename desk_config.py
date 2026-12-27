@@ -26,7 +26,7 @@ import zlib
 APP_NAME = "捷易理"
 APP_ID = "Jeily"
 APP_ID_LEGACY = "JieYiLi"
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.1.5"
 # 出包日期：每次重新打包跟着改。界面上（托盘、配置面板、说明页）都显示它，
 # 拿到一份 exe 看这一行就知道是哪一版，不用去猜。
 APP_BUILD = "2026-12-27"
@@ -431,7 +431,7 @@ def save_panel(index: int, cfg: dict) -> None:
 
 
 def drop_panel(index: int) -> None:
-    """删掉一块副本面板的配置（连备份一起），和它的 shortcuts\\副本N 一起丢回收站。"""
+    """删掉一块副本面板的配置（连备份一起）。"""
     for suffix in ("", ".bak"):
         path = panel_path(index) + suffix
         try:
@@ -445,3 +445,45 @@ def drop_panel(index: int) -> None:
                 os.remove(path)
             except Exception:
                 pass
+
+
+def shift_panels(deleted: int) -> None:
+    """删掉第 deleted 块副本之后，把后面的整块往前挪一位。
+
+    副本编号是「第几枚小方块」，删掉中间那枚时后面的编号会往前顶，它那块面板
+    （panelN.dat）和它的 shortcuts\\副本N 也得跟着挪，不然内容就串了：
+    挪完最后一份空出来，由调用方 drop_panel(MAX_PANELS-1) 收尾。
+    """
+    try:
+        deleted = int(deleted)
+    except Exception:
+        return
+    if deleted <= 0:
+        return
+    for index in range(deleted, MAX_PANELS - 1):
+        src, dst = panel_path(index + 1), panel_path(index)
+        for suffix in ("", ".bak"):
+            s, d = src + suffix, dst + suffix
+            try:
+                if os.path.isfile(s):
+                    os.replace(s, d)
+                elif os.path.isfile(d):
+                    os.remove(d)
+            except Exception:
+                pass
+    try:
+        root = shortcut_dir()
+    except Exception:
+        return
+    for index in range(deleted, MAX_PANELS - 1):
+        src = os.path.join(root, "副本%d" % (index + 1))
+        dst = os.path.join(root, "副本%d" % index)
+        try:
+            if os.path.isdir(src):
+                if os.path.isdir(dst):
+                    shutil.rmtree(dst, ignore_errors=True)
+                os.replace(src, dst)
+            elif os.path.isdir(dst):
+                shutil.rmtree(dst, ignore_errors=True)
+        except Exception:
+            pass

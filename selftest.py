@@ -2477,6 +2477,21 @@ def run_selftest(cfg) -> bool:
     except Exception:
         pass
 
+    # 删掉中间那枚副本：后面的面板与 shortcuts\副本N 整体往前挪一位
+    _dcfg.save_panel(1, {"items": ["甲"]})
+    _dcfg.save_panel(2, {"items": ["乙"]})
+    _dir1 = _dcfg.panel_shortcut_dir(1)
+    _dir2 = _dcfg.panel_shortcut_dir(2)
+    open(os.path.join(_dir1, "一号.txt"), "w", encoding="utf-8").write("1")
+    open(os.path.join(_dir2, "二号.txt"), "w", encoding="utf-8").write("2")
+    _dcfg.shift_panels(1)
+    chk("删中间那枚副本：面板整体前移一位、最后那份让出来",
+        _dcfg.load_panel(1).get("items") == ["乙"]
+        and not os.path.exists(_dcfg.panel_path(2)), "")
+    chk("副本的 shortcuts\\副本N 也跟着前移（内容跟着走、最后那个目录没了）",
+        os.path.isfile(os.path.join(_dir1, "二号.txt"))
+        and not os.path.exists(_dir2), "")
+
     _bw = _dw.DesktopWindow(dict(fake_win_cfg, cols=2, rows=2, items=[]))
     _bw.show()
     _QT.qWait(120)
