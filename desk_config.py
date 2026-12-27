@@ -26,7 +26,7 @@ import zlib
 APP_NAME = "捷易理"
 APP_ID = "Jeily"
 APP_ID_LEGACY = "JieYiLi"
-APP_VERSION = "1.1.6"
+APP_VERSION = "1.1.7"
 # 出包日期：每次重新打包跟着改。界面上（托盘、配置面板、说明页）都显示它，
 # 拿到一份 exe 看这一行就知道是哪一版，不用去猜。
 APP_BUILD = "2026-12-27"
@@ -373,6 +373,7 @@ def save_config(cfg: dict) -> None:
 
 PANEL_DIR = "panels"
 MAX_PANELS = 6          # 主面板 + 最多 5 个副本（跟任务栏按钮上限一致）
+PANEL_LABEL = "副本"     # 副本面板对外就这个叫法（目录 shortcuts\副本N、菜单三级里的那一层）
 
 # 新副本第一次建起来时，从主面板借这么几项外观键，省得用户每建一个副本都要重调一遍。
 # 只借外观，不借图标/分页/底排——那些是各面板自己的内容。

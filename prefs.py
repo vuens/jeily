@@ -609,7 +609,7 @@ class PrefsDialog(QDialog):
             if shell_menu.installed():
                 shell_menu.remove()
             else:
-                shell_menu.install(shell_menu.page_names(self.cfg))
+                shell_menu.install(shell_menu.panels_from(self.cfg))
         except Exception as exc:  # noqa: BLE001
             self.shell_lbl.setText("没弄成：%s" % (exc,))
             return

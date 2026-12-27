@@ -21,11 +21,15 @@ from desk_config import (
     APP_ID,
     APP_NAME,
     APP_VERSION,
+    PANEL_LABEL,
     app_dir,
     config_path,
     data_dir,
     load_config,
+    load_panel,
+    panel_shortcut_dir,
     save_config,
+    save_panel,
     version_build,
 )
 import hotkey as hk
@@ -114,17 +118,31 @@ def _nudge_running_instance(payload: bytes = b"show") -> bool:
 
 
 def _parse_page_cmd(argv):
-    """资源管理器右键菜单调过来的 `--jyl-add <copy|move|add> <页号> <路径…>`。
+    """资源管理器右键菜单调过来的命令。
 
-    返回 {"op":…, "page":…, "paths":[…]}；不是这种调用就返回 None。
+    - 只有一块面板（两级菜单）：`--jyl-add <copy|move|add> <页号> <路径…>`
+    - 建了副本（三级菜单）：`--jyl-panel-add <copy|move|add> <面板号> <页号> <路径…>`
+
+    返回 {"op":…, "panel":…, "page":…, "paths":[…]}；不是这种调用就返回 None。
     三种操作：copy=复制到、move=移动到（菜单只出这两项）；add 是老版本「添加到」的入口，
     还认（老命令行不至于失效），但菜单里已经不再生成。
     """
     args = list(argv)
     for pos, arg in enumerate(args):
-        if str(arg).lower() != "--jyl-add":
+        head = str(arg).lower()
+        if head not in ("--jyl-add", "--jyl-panel-add"):
             continue
         rest = args[pos + 1:]
+        panel = 0
+        if head == "--jyl-panel-add":
+            # 顺序跟菜单里生成的一致：操作 面板号 页号 路径
+            if len(rest) < 4:
+                return None
+            try:
+                panel = int(rest[1])
+            except Exception:
+                panel = 0
+            rest = [rest[0]] + rest[2:]
         if len(rest) < 3:
             return None
         op = str(rest[0]).lower()
@@ -135,7 +153,7 @@ def _parse_page_cmd(argv):
         except Exception:
             page = 0
         paths = [str(p) for p in rest[2:] if str(p).strip()]
-        return {"op": op, "page": max(0, page), "paths": paths}
+        return {"op": op, "panel": max(0, panel), "page": max(0, page), "paths": paths}
     return None
 
 
@@ -175,10 +193,11 @@ def _decode_page_cmd(data):
 
 
 def _merge_page_cmds(cmds):
-    """把一批单文件的右键菜单命令并成 [(op, 页号, [路径…]), …]。
+    """把一批单文件的右键菜单命令并成 [(op, 面板号, 页号, [路径…]), …]。
 
     shell 用 Document 模型是**一个文件调一次**，所以同一个「移动到 ▸ 常用」点到 10 个文件，
     就是 10 条各带一个路径的命令；并起来登记一次、托盘只提示一次。
+    面板号一起进 key：多块面板时「副本 1 的常用」和「捷易理的常用」不是同一页。
     """
     groups: dict = {}
     order = []
@@ -187,16 +206,20 @@ def _merge_page_cmds(cmds):
             page = int(c.get("page") or 0)
         except Exception:
             page = 0
+        try:
+            panel = int(c.get("panel") or 0)
+        except Exception:
+            panel = 0
         op = "move" if str(c.get("op")).lower() == "move" else (
             "add" if str(c.get("op")).lower() == "add" else "copy")
-        key = (op, page)
+        key = (op, max(0, panel), page)
         if key not in groups:
             groups[key] = []
             order.append(key)
         for p in (c.get("paths") or []):
             if p and p not in groups[key]:
                 groups[key].append(p)
-    return [(op, page, groups[(op, page)]) for op, page in order]
+    return [(op, panel, page, groups[(op, panel, page)]) for op, panel, page in order]
 
 
 @contextlib.contextmanager
@@ -237,20 +260,49 @@ def _config_lock(timeout: float = 20.0):
                 pass
 
 
+def _panel_of_cmd(cmd, root_cfg=None) -> int:
+    """命令里的面板号：0 = 主面板；副本号超出「现在有几块面板」就按主面板算。"""
+    try:
+        panel = int((cmd or {}).get("panel") or 0)
+    except Exception:
+        panel = 0
+    if panel <= 0:
+        return 0
+    root = root_cfg if isinstance(root_cfg, dict) else load_config()
+    pins = root.get("pins")
+    copies = len(pins) - 1 if isinstance(pins, list) and pins else 0
+    return panel if panel <= copies else 0
+
+
 def _apply_page_cmd_offline(cmd) -> int:
     """面板没在跑时，一个右键菜单不值得把整套界面拉起来：建一块隐形面板改完配置就退。"""
     from deskbook import DeskBook
 
     with _config_lock():
-        cfg = load_config()
-        book = DeskBook(cfg)
+        root = load_config()
+        panel = _panel_of_cmd(cmd, root)
+        holder = {}
+        if panel:
+            book = DeskBook(
+                load_panel(panel, root),
+                panel_index=panel,
+                save_hook=lambda: save_panel(panel, holder["book"].cfg),
+                shortcut_home=panel_shortcut_dir(panel),
+                root_cfg=root,
+            )
+        else:
+            book = DeskBook(root)
+        holder["book"] = book
         try:
             added, moved_page, failed = book.add_from_explorer(
                 cmd.get("op"), cmd.get("page"), cmd.get("paths") or []
             )
+            if panel:
+                save_panel(panel, book.cfg)
             name = book._page_title(book._page)
-            line = "捷易理（离线）：%s「%s」新增 %d 个，挪页 %d 个，没搬动 %d 个" % (
-                cmd.get("op"), name, added, moved_page, failed
+            where = "%s（%s）" % (APP_NAME, "%s %d" % (PANEL_LABEL, panel)) if panel else APP_NAME
+            line = "%s（离线）：%s「%s」新增 %d 个，挪页 %d 个，没搬动 %d 个" % (
+                where, cmd.get("op"), name, added, moved_page, failed
             )
             _shell_log(line)
             print(line)
@@ -734,6 +786,19 @@ class App(QObject):
                 widget.hide()
             except Exception:
                 pass
+        # 加了/删了副本就多一块/少一块面板：右键菜单当场跟着从两级变三级（或变回来）
+        if prune:
+            self._sync_shell_menu()
+
+    def _sync_shell_menu(self):
+        """按「现在有几块面板」重写资源管理器右键菜单（没装就什么都不做）。"""
+        try:
+            import shell_menu
+
+            if shell_menu.installed():
+                shell_menu.install(shell_menu.panels_from(self.cfg))
+        except Exception as exc:  # noqa: BLE001
+            print("右键菜单没跟上面板数：%r" % (exc,), flush=True)
 
     # ---------- 桌面窗口（桌面上那几块自留地）
     def apply_windows(self):
@@ -1141,16 +1206,18 @@ class App(QObject):
         cmds, self._pending_cmds = self._pending_cmds, []
         if not cmds:
             return
-        for op, page, paths in _merge_page_cmds(cmds):
-            self._apply_page_cmd({"op": op, "page": page, "paths": paths})
+        for op, panel, page, paths in _merge_page_cmds(cmds):
+            self._apply_page_cmd({"op": op, "panel": panel, "page": page, "paths": paths})
 
     def _apply_page_cmd(self, cmd):
-        """右键菜单递进来的「复制到 / 移动到 ▸ 某页」：登记进面板，托盘说一句。"""
+        """右键菜单递进来的「复制到 / 移动到 ▸ 某面板 ▸ 某页」：登记进那块面板，托盘说一句。"""
         paths = [str(p) for p in (cmd.get("paths") or [])]
-        _shell_log("收到 op=%s page=%s 共 %d 个：%s" % (cmd.get("op"), cmd.get("page"),
-                                                       len(paths), " | ".join(paths)))
+        panel = _panel_of_cmd(cmd, self.cfg)
+        _shell_log("收到 op=%s panel=%d page=%s 共 %d 个：%s" % (
+            cmd.get("op"), panel, cmd.get("page"), len(paths), " | ".join(paths)))
         try:
-            added, moved_page, failed = self.book.add_from_explorer(
+            book = self.book_of(panel)
+            added, moved_page, failed = book.add_from_explorer(
                 cmd.get("op"), cmd.get("page"), paths
             )
         except Exception as exc:  # noqa: BLE001
@@ -1162,7 +1229,8 @@ class App(QObject):
             page = int(cmd.get("page") or 0)
         except Exception:
             page = 0
-        name = self.book._page_title(page)
+        name = book._page_title(page)
+        where = "「%s」" % name if not panel else "%s %d「%s」" % (PANEL_LABEL, panel, name)
         parts = []
         if added:
             parts.append("放入 %d 个" % added)
@@ -1172,9 +1240,9 @@ class App(QObject):
             parts.append("%d 个没搬动（可能被占用）" % failed)
         if parts:
             verb = {"move": "移动到", "add": "添加到"}.get(cmd.get("op"), "复制到")
-            text = "已%s「%s」：%s" % (verb, name, "，".join(parts))
+            text = "已%s%s：%s" % (verb, where, "，".join(parts))
         else:
-            text = "「%s」里已经有了，没重复添加" % name
+            text = "%s里已经有了，没重复添加" % where
         try:
             self.tray.showMessage(APP_NAME, text, QSystemTrayIcon.MessageIcon.Information, 3000)
         except Exception:
@@ -1259,12 +1327,18 @@ def main(argv=None) -> int:
         return 0
 
     if "--jyl-menu-sync" in flags:
-        # 就地按当前页名把右键菜单重写一遍（不启动界面，修菜单不用先关程序）
+        # 就地按当前面板/页名把右键菜单重写一遍（不启动界面，修菜单不用先关程序）
         import shell_menu
 
-        names = shell_menu.page_names(load_config())
-        shell_menu.install(names, force=True)
-        print("右键菜单已按当前页名重写：%s" % "、".join(names))
+        panels = shell_menu.panels_from(load_config())
+        shell_menu.install(panels, force=True)
+        if len(panels) > 1:
+            print("右键菜单已按当前页名重写（%d 块面板 → 三级）：%s" % (
+                len(panels),
+                "；".join("%s：%s" % (p["name"], "、".join(p["pages"])) for p in panels),
+            ))
+        else:
+            print("右键菜单已按当前页名重写：%s" % "、".join(panels[0]["pages"]))
         return 0
     if "--jyl-menu-remove" in flags:
         import shell_menu
@@ -1337,12 +1411,12 @@ def main(argv=None) -> int:
     cfg = load_config()
     save_config(cfg)  # 首次跑就把默认配置落一份，方便用户直接改
     ui = App(app, cfg)
-    # 装了资源管理器右键菜单的话，每次起来照当前页名对一遍（页名可能是在别处改的）
+    # 装了资源管理器右键菜单的话，每次起来照当前面板/页名对一遍（页名可能是在别处改的）
     try:
         import shell_menu
 
         if shell_menu.installed():
-            shell_menu.install(ui.book._page_titles())
+            shell_menu.install(shell_menu.panels_from(cfg))
     except Exception:
         pass
     if "--show" in argv:

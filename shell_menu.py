@@ -110,6 +110,39 @@ def page_names(cfg) -> list[str]:
     return out
 
 
+def panels_from(cfg, live=None) -> list[dict]:
+    """菜单该列几块面板：[{"name": 面板名, "pages": [页名…]}, …]。
+
+    只有主面板时返回一条 —— 菜单还是「复制到 Jeily ▸ 页名」两级；
+    建了副本（`pins` 里多出来的那几枚任务栏按钮各带一块面板）就多几条，
+    菜单变成「复制到 Jeily ▸ 面板名 ▸ 页名」三级。
+
+    `live` 是「还没落盘的最新页名」：某块面板刚改完页名、`panelN.dat` 还没写时，
+    传给 `{面板号: [页名…]}` 让菜单用内存里这份。
+    """
+    import desk_config as dc
+
+    root = cfg if isinstance(cfg, dict) else {}
+    live = live if isinstance(live, dict) else {}
+    pins = root.get("pins")
+    pins = pins if isinstance(pins, list) else []
+    copies = max(0, min(int(dc.MAX_PANELS) - 1, len(pins) - 1))
+    first = live.get(0) or page_names(root)
+    out = [{"name": dc.APP_NAME, "pages": [str(p) for p in first if str(p).strip()] or ["Jeily"]}]
+    for index in range(1, copies + 1):
+        pages = live.get(index)
+        if not pages:
+            try:
+                pages = page_names(dc.load_panel(index, root))
+            except Exception:  # noqa: BLE001
+                pages = page_names(root)
+        out.append({
+            "name": "%s %d" % (dc.PANEL_LABEL, index),
+            "pages": [str(p) for p in pages if str(p).strip()] or ["Jeily"],
+        })
+    return out
+
+
 def _delete_tree(root, path):
     import winreg
 
@@ -181,13 +214,62 @@ def installed() -> bool:
         return False
 
 
-def install(pages, force=False) -> bool:
-    """按当前页名重写一遍菜单（已经装了才需要调 sync）。"""
+def _norm_panels(panels):
+    """把入参统一成 [{"name": 面板名, "pages": [页名…]}, …]。
+
+    老调用方传的是扁平的页名列表（那时候只有一块面板），照样认。
+    """
+    import desk_config as dc
+
+    if not panels:
+        return [{"name": dc.APP_NAME, "pages": ["Jeily"]}]
+    flat = [p for p in panels if isinstance(p, str) or not p]
+    if len(flat) == len(list(panels)):
+        names = [str(p) for p in panels if str(p).strip()] or ["Jeily"]
+        return [{"name": dc.APP_NAME, "pages": names}]
+    out = []
+    for idx, panel in enumerate(panels):
+        if isinstance(panel, dict):
+            name = str(panel.get("name") or "").strip()
+            pages = [str(x) for x in (panel.get("pages") or []) if str(x).strip()]
+        else:
+            name, pages = "", [str(x) for x in (panel or []) if str(x).strip()]
+        if not name:
+            name = dc.APP_NAME if not idx else "%s %d" % (dc.PANEL_LABEL, idx)
+        out.append({"name": name, "pages": pages or ["Jeily"]})
+    return out
+
+
+def _write_leaves(root, pages, op, panel, prefix, exe_for_icon):
+    """写一层页名叶子；`panel` 为 None 就是只有一块面板时的老写法（页号直接跟操作）。"""
+    import winreg
+
+    for idx, name in enumerate(pages):
+        item = "%s\\%02d" % (root, idx + 1)
+        _set(winreg.HKEY_CURRENT_USER, item, "MUIVerb", name)
+        _set(winreg.HKEY_CURRENT_USER, item, "MultiSelectModel", MULTI_MODEL)
+        if panel is None:
+            args = ["--jyl-add", op, str(idx)]
+        else:
+            args = ["--jyl-panel-add", op, str(panel), str(idx)]
+        _set(winreg.HKEY_CURRENT_USER, item + "\\command", "",
+             " ".join(prefix + args + ['"%1"']))
+        if exe_for_icon:
+            _set(winreg.HKEY_CURRENT_USER, item, "Icon", exe_for_icon)
+
+
+def install(panels, force=False) -> bool:
+    """按当前面板/页名重写一遍菜单（已经装了才需要调 sync）。
+
+    一块面板 → 两级「复制到 Jeily ▸ 页名」；
+    建了副本（多块面板）→ 三级「复制到 Jeily ▸ 面板名 ▸ 页名」。
+    """
     import winreg
 
     if not (_ENABLED or force):
         return False
-    names = [str(n) for n in (pages or []) if str(n).strip()] or ["Jeily"]
+    groups = _norm_panels(panels)
+    multi = len(groups) > 1
     prefix = _exe_parts()
     exe_for_icon = sys.executable if getattr(sys, "frozen", False) else ""
     _cleanup_stale()
@@ -203,16 +285,23 @@ def install(pages, force=False) -> bool:
                 _set(winreg.HKEY_CURRENT_USER, base, "AppliesTo", FILES_ONLY)
             if exe_for_icon:
                 _set(winreg.HKEY_CURRENT_USER, base, "Icon", exe_for_icon)
+        # 整块 op 重建：多面板时这里下面既有 shell 又有 p0/p1…，少删一样就会留旧项
+        _delete_tree(winreg.HKEY_CURRENT_USER, "%s\\%s" % (SUB_ROOT, op))
         sub_root = "%s\\%s\\shell" % (SUB_ROOT, op)
-        _delete_tree(winreg.HKEY_CURRENT_USER, sub_root)
-        for idx, name in enumerate(names):
+        if not multi:
+            _write_leaves(sub_root, groups[0]["pages"], op, None, prefix, exe_for_icon)
+            continue
+        for idx, panel in enumerate(groups):
             item = "%s\\%02d" % (sub_root, idx + 1)
-            _set(winreg.HKEY_CURRENT_USER, item, "MUIVerb", name)
+            _set(winreg.HKEY_CURRENT_USER, item, "MUIVerb", panel["name"])
+            _set(winreg.HKEY_CURRENT_USER, item, "SubCommands", "")
+            _set(winreg.HKEY_CURRENT_USER, item, "ExtendedSubCommandsKey",
+                 "JeilyPages\\%s\\p%d" % (op, idx))
             _set(winreg.HKEY_CURRENT_USER, item, "MultiSelectModel", MULTI_MODEL)
-            cmd = " ".join(prefix + ["--jyl-add", op, str(idx), '"%1"'])
-            _set(winreg.HKEY_CURRENT_USER, item + "\\command", "", cmd)
             if exe_for_icon:
                 _set(winreg.HKEY_CURRENT_USER, item, "Icon", exe_for_icon)
+            leaf_root = "%s\\%s\\p%d\\shell" % (SUB_ROOT, op, idx)
+            _write_leaves(leaf_root, panel["pages"], op, idx, prefix, exe_for_icon)
     return True
 
 

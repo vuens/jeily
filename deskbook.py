@@ -1986,12 +1986,14 @@ class DeskBook(QWidget):
         return [self._page_title(i) for i in range(self._page_count())]
 
     def _sync_shell_menu(self):
-        """资源管理器右键菜单里那几个页名，跟着改名/增页/删页/换序立刻更新。"""
+        """资源管理器右键菜单里那几层（面板名 / 页名）跟着改名/增页/删页立刻更新。"""
         try:
             import shell_menu
 
             if shell_menu.installed():
-                shell_menu.install(self._page_titles())
+                shell_menu.install(shell_menu.panels_from(
+                    self._root_cfg, {self.panel_index: self._page_titles()}
+                ))
         except Exception as exc:  # noqa: BLE001
             print("右键菜单页名没跟上：%r" % (exc,), flush=True)
 

@@ -2918,6 +2918,34 @@ def run_selftest(cfg) -> bool:
         chk("页名改了重写一遍：子菜单跟着变成新名字，多出来的页项被删掉",
             _reg(r"JeilyPages\copy\shell\01").get("MUIVerb") == "只一页"
             and not _reg(r"JeilyPages\copy\shell\02"), "")
+        # 建了副本（多块面板）→ 三级菜单：复制到 Jeily ▸ 面板名 ▸ 页名
+        _multi_cfg = {"pages": 2, "page_titles": {"0": "常用", "1": "游戏"},
+                      "pins": [{"place": "right"}, {"place": "right"}]}
+        _groups = shell_menu.panels_from(_multi_cfg)
+        chk("配置里多出一枚副本，菜单数据就多一块面板（主 + 副本 1）",
+            [g["name"] for g in _groups] == ["捷易理", "副本 1"]
+            and _groups[0]["pages"] == ["常用", "游戏"], repr(_groups))
+        chk("只有主面板时菜单数据只有一块（两级菜单）",
+            len(shell_menu.panels_from({"pages": 2, "pins": [{}]})) == 1, "")
+        shell_menu.install(_groups)
+        _lv2a = _reg(r"JeilyPages\copy\shell\01")
+        _lv2b = _reg(r"JeilyPages\copy\shell\02")
+        chk("两块面板时菜单变三级：二级列面板名，各自挂自己的级联键",
+            _lv2a.get("MUIVerb") == "捷易理"
+            and _lv2a.get("ExtendedSubCommandsKey") == "JeilyPages\\copy\\p0"
+            and _lv2a.get("SubCommands") == ""
+            and _lv2b.get("MUIVerb") == "副本 1"
+            and _lv2b.get("ExtendedSubCommandsKey") == "JeilyPages\\copy\\p1", "")
+        _leaf1 = _reg(r"JeilyPages\copy\p0\shell\02")
+        _leaf2 = _reg(r"JeilyPages\copy\p1\shell\01\command").get("", "")
+        chk("三级叶子是各面板自己的页名，命令带 --jyl-panel-add 和面板号",
+            _leaf1.get("MUIVerb") == "游戏"
+            and "--jyl-panel-add" in _leaf2 and " copy 1 0 " in _leaf2
+            and _leaf2.rstrip().endswith('"%1"'), _leaf2[-90:])
+        shell_menu.install(["只一页"])
+        chk("副本删回来只剩一块面板：三级那层的 p0/p1 残留一起清掉",
+            not _reg(r"JeilyPages\copy\p0") and not _reg(r"JeilyPages\copy\p1")
+            and _reg(r"JeilyPages\copy\shell\01").get("MUIVerb") == "只一页", "")
         shell_menu.remove()
         chk("撤掉之后注册表里干干净净，不会再出现在右键菜单里",
             not shell_menu.installed()
@@ -2928,11 +2956,17 @@ def run_selftest(cfg) -> bool:
     import main as _m
 
     _parsed = _m._parse_page_cmd(["Jeily.exe", "--jyl-add", "move", "2", "D:\\x\\a.txt"])
-    chk("--jyl-add 解析：操作、页号、路径都对",
-        _parsed == {"op": "move", "page": 2, "paths": ["D:\\x\\a.txt"]}, repr(_parsed))
+    chk("--jyl-add 解析（单面板两级菜单）：操作、页号、路径都对，面板号默认 0",
+        _parsed == {"op": "move", "panel": 0, "page": 2, "paths": ["D:\\x\\a.txt"]}, repr(_parsed))
+    _parsed3 = _m._parse_page_cmd(
+        ["Jeily.exe", "--jyl-panel-add", "move", "2", "1", "D:\\x\\a.lnk"])
+    chk("--jyl-panel-add 解析（多面板三级菜单）：面板号、页号、路径各就各位",
+        _parsed3 == {"op": "move", "panel": 2, "page": 1, "paths": ["D:\\x\\a.lnk"]},
+        repr(_parsed3))
     chk("普通启动没这参数就返回 None（不会被当成命令）",
         _m._parse_page_cmd(["Jeily.exe"]) is None
-        and _m._parse_page_cmd(["Jeily.exe", "--jyl-add", "copy"]) is None, "")
+        and _m._parse_page_cmd(["Jeily.exe", "--jyl-add", "copy"]) is None
+        and _m._parse_page_cmd(["Jeily.exe", "--jyl-panel-add", "copy", "1"]) is None, "")
     chk("三种操作都认得：copy / move / add（add 是普通文件那个入口）",
         _m._parse_page_cmd(["Jeily.exe", "--jyl-add", "add", "1", "D:\\x\\b.md"])["op"] == "add"
         and _m._parse_page_cmd(["Jeily.exe", "--jyl-add", "move", "1", "D:\\x\\c.lnk"])["op"] == "move",
@@ -2940,6 +2974,7 @@ def run_selftest(cfg) -> bool:
     _payload = _m._cmd_payload(_parsed)
     chk("第二实例报文能解回命令，纯「show」和坏报文都当没命令",
         _m._decode_page_cmd(_payload) == _parsed
+        and _m._decode_page_cmd(_m._cmd_payload(_parsed3)) == _parsed3
         and _m._decode_page_cmd(b"show") is None
         and _m._decode_page_cmd(b"jyl:{oops") is None,
         repr(_m._decode_page_cmd(b"show")))
@@ -2961,13 +2996,20 @@ def run_selftest(cfg) -> bool:
         {"op": "move", "page": 1, "paths": ["D:\\a.lnk"]},   # 重复的不算第二份
         {"op": "copy", "page": 1, "paths": ["D:\\c.lnk"]},
         {"op": "move", "page": 2, "paths": ["D:\\d.lnk"]},
+        {"op": "move", "panel": 1, "page": 1, "paths": ["D:\\e.lnk"]},   # 副本 1 的同页，另一条
     ])
-    chk("多选的多条单文件命令并成一批：同操作同页合成一条、路径去重、不同页分开",
-        _merged == [("move", 1, ["D:\\a.lnk", "D:\\b.lnk"]),
-                    ("copy", 1, ["D:\\c.lnk"]),
-                    ("move", 2, ["D:\\d.lnk"])], repr(_merged))
+    chk("多选的多条单文件命令并成一批：同操作同面板同页合成一条、路径去重、不同页/面板分开",
+        _merged == [("move", 0, 1, ["D:\\a.lnk", "D:\\b.lnk"]),
+                    ("copy", 0, 1, ["D:\\c.lnk"]),
+                    ("move", 0, 2, ["D:\\d.lnk"]),
+                    ("move", 1, 1, ["D:\\e.lnk"])], repr(_merged))
     chk("没有命令时并出来是空的（别在空批次上白干一趟）",
         _m._merge_page_cmds([]) == [] and _m._merge_page_cmds(None) == [], "")
+    chk("命令里的面板号：有几枚副本就认几号，超出（副本被删了）退回主面板",
+        _m._panel_of_cmd({"panel": 1}, _multi_cfg) == 1
+        and _m._panel_of_cmd({"panel": 3}, _multi_cfg) == 0
+        and _m._panel_of_cmd({"panel": 2}, {"pins": [{}]}) == 0
+        and _m._panel_of_cmd({"panel": 0}, _multi_cfg) == 0, "")
 
     _scfg = _page_cfg(book.cfg, 2, pages=2)
     _sbk = DeskBook(_scfg)
