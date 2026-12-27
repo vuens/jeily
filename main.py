@@ -34,6 +34,7 @@ from desk_config import (
 )
 import hotkey as hk
 import service as svc
+import toast
 
 HOTKEY_ID = 0xB001              # 第 i 枚小方块的热键 id = HOTKEY_ID + i（最多 6 枚）
 WM_HOTKEY = 0x0312
@@ -414,6 +415,8 @@ class App(QObject):
         self._hotkey_failed = []
 
         self._build_tray()
+        # 提示卡片跟面板皮肤同一个来源：换肤后下一次弹出来就是新底色
+        toast.set_skin_provider(lambda: str(self.cfg.get("skin") or "dark"))
         self.apply_hotkey()
         self.apply_taskbar()
         self.apply_windows()
@@ -962,7 +965,7 @@ class App(QObject):
             msg = ("快捷键 %s 已经被别的程序占用了，换一个试试。" % text if why == "busy"
                    else "「%s」的快捷键 %s 和前面那枚重复了，只给了前面那枚。"
                         % (copy_label(slot), text))
-            self.tray.showMessage(APP_NAME, msg, QSystemTrayIcon.MessageIcon.Warning, 4000)
+            toast.warn(APP_NAME, msg, 5000)
 
     def _center_dialog(self, dlg, start_tab=0):
         """设置面板摆到「看得见」的屏幕正中：优先那块板所在的屏，其次鼠标所在的屏。
@@ -1110,18 +1113,16 @@ class App(QObject):
             QMessageBox.warning(None, APP_NAME, "开机自启设置失败：%s" % exc)
             ok = False
         if not ok:
-            self.tray.showMessage(
+            toast.warn(
                 APP_NAME,
                 "没有拿到管理员权限，开机自启没改成。可以右键用管理员身份运行 \n%s --service-install"
                 % sys.executable,
-                QSystemTrayIcon.MessageIcon.Warning,
-                6000,
+                7000,
             )
         else:
-            self.tray.showMessage(
+            toast.info(
                 APP_NAME,
                 "已申请管理员权限，正在%s守护服务…" % ("安装" if enabled else "卸载"),
-                QSystemTrayIcon.MessageIcon.Information,
                 4000,
             )
         # 结果要等提权进程干完，过一会儿再回读
@@ -1139,12 +1140,11 @@ class App(QObject):
 
     def _maybe_first_run_tip(self):
         if self._hotkey_text and not self._hotkey_ok:
-            self.tray.showMessage(
+            toast.warn(
                 APP_NAME,
                 "快捷键 %s 被别的程序占用了，可以先用托盘图标开合，或右键托盘「配置…」换一个。"
                 % self._hotkey_text,
-                QSystemTrayIcon.MessageIcon.Warning,
-                4000,
+                5000,
             )
 
     def _on_second_instance(self):
@@ -1244,7 +1244,7 @@ class App(QObject):
         else:
             text = "%s里已经有了，没重复添加" % where
         try:
-            self.tray.showMessage(APP_NAME, text, QSystemTrayIcon.MessageIcon.Information, 3000)
+            toast.info(APP_NAME, text, 3500)
         except Exception:
             pass
 
