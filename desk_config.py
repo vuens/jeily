@@ -26,7 +26,7 @@ import zlib
 APP_NAME = "捷易理"
 APP_ID = "Jeily"
 APP_ID_LEGACY = "JieYiLi"
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.1.4"
 # 出包日期：每次重新打包跟着改。界面上（托盘、配置面板、说明页）都显示它，
 # 拿到一份 exe 看这一行就知道是哪一版，不用去猜。
 APP_BUILD = "2026-12-27"
@@ -363,3 +363,85 @@ def load_config() -> dict:
 
 def save_config(cfg: dict) -> None:
     _write_config_file(config_path(), cfg)
+
+
+# ---------------------------------------------------------------- 副本面板
+# 任务栏按钮的副本（第 2、3… 枚）各自有一块自己的面板：图标、分页、底排、外观都独立，
+# 快捷方式也各自放在 shortcuts\副本N 里。配置就一个副本一个文件：
+#   <程序目录>\panels\panel2.dat、panel3.dat …
+# 主面板（第 1 枚）仍然用上面那个 deskbook.dat，老配置不用动。
+
+PANEL_DIR = "panels"
+MAX_PANELS = 6          # 主面板 + 最多 5 个副本（跟任务栏按钮上限一致）
+
+# 新副本第一次建起来时，从主面板借这么几项外观键，省得用户每建一个副本都要重调一遍。
+# 只借外观，不借图标/分页/底排——那些是各面板自己的内容。
+PANEL_BORROW = (
+    "skin", "opacity", "view", "icon_size", "cols", "rows",
+    "gap_x", "gap_y", "dock_icon", "dock_gap", "no_arrow",
+    "align_grid", "auto_arrange",
+)
+
+
+def panel_path(index: int) -> str:
+    """第 index 块副本面板的配置文件（index 从 1 起；0 是主面板，不在这个目录里）。"""
+    return os.path.join(data_dir(), PANEL_DIR, "panel%d.dat" % int(index))
+
+
+def panel_shortcut_dir(index: int) -> str:
+    """这块面板自己的快捷方式目录：主面板 = shortcuts，副本 = shortcuts\\副本N。"""
+    if int(index) <= 0:
+        return shortcut_dir()
+    path = os.path.join(shortcut_dir(), "副本%d" % int(index))
+    try:
+        os.makedirs(path, exist_ok=True)
+    except Exception:
+        return path
+    return path
+
+
+def load_panel(index: int, base: dict | None = None) -> dict:
+    """读副本面板的配置；没有过就从主面板借一份外观、空白开局。"""
+    data = _read_config_file(panel_path(index))
+    if not data:
+        data = {}
+        for key in PANEL_BORROW:
+            if isinstance(base, dict) and key in base:
+                data[key] = base[key]
+        data["items"] = []
+        data["dock"] = []
+        data["pages"] = 1
+        data["page_titles"] = {}
+    for key, value in DEFAULTS.items():
+        data.setdefault(key, value)
+    if not isinstance(data.get("items"), list):
+        data["items"] = []
+    if not isinstance(data.get("win_pos"), list):
+        data["win_pos"] = None
+    return data
+
+
+def save_panel(index: int, cfg: dict) -> None:
+    path = panel_path(index)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    except Exception:
+        pass
+    _write_config_file(path, cfg)
+
+
+def drop_panel(index: int) -> None:
+    """删掉一块副本面板的配置（连备份一起），和它的 shortcuts\\副本N 一起丢回收站。"""
+    for suffix in ("", ".bak"):
+        path = panel_path(index) + suffix
+        try:
+            if os.path.isfile(path):
+                from desk_dnd import recycle
+
+                if not recycle(path):
+                    os.remove(path)
+        except Exception:
+            try:
+                os.remove(path)
+            except Exception:
+                pass

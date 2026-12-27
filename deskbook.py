@@ -74,7 +74,7 @@ from PyQt6.QtWidgets import (
 
 import desk_dnd
 import desk_icons
-from desk_config import save_config
+from desk_config import save_config, shortcut_dir
 from ui_bits import add_step_pair
 
 DESK_VIEWS = {
@@ -886,9 +886,18 @@ class DeskBook(QWidget):
     SIGDN_FILESYSPATH = desk_icons.SIGDN_FILESYSPATH
     SHELL_DESK_ICONS = desk_icons.SHELL_DESK_ICONS
 
-    def __init__(self, cfg, parent=None):
+    def __init__(self, cfg, parent=None, panel_index=0, save_hook=None, shortcut_home="",
+                 root_cfg=None):
         super().__init__(parent)
         self.cfg = cfg
+        # 这是第几块面板：0 = 主面板（配置在 deskbook.dat、快捷方式在 shortcuts）；
+        # 1 起 = 任务栏副按钮各自那块面板（配置在 panels\panelN.dat、
+        # 快捷方式在 shortcuts\副本N），落盘和拖入都按这两样走。
+        self.panel_index = int(panel_index or 0)
+        self._save_hook = save_hook
+        self.shortcut_home = str(shortcut_home or "")
+        # 主配置：副本面板清 shortcuts 时要问一句「主面板还引用着它吗」
+        self._root_cfg = root_cfg if isinstance(root_cfg, dict) else cfg
         self._page = 0
         self._items = []
         self._page_map = {}            # 小写路径 → 第几页（0 起），页是「记住的」不是「算出来的」
@@ -1007,7 +1016,16 @@ class DeskBook(QWidget):
             alive = set(str(p) for p in (self.cfg.get("items") or []))
             alive |= set(str(p) for p in (self.cfg.get("dock") or []))
             self.cfg["icons"] = {k: v for k, v in icons.items() if str(k) in alive}
+        hook = getattr(self, "_save_hook", None)
+        if callable(hook):
+            hook()                     # 副本面板落到自己那个 panelN.dat 里
+            return
         save_config(self.cfg)
+
+    def _shortcut_home(self):
+        """这块面板自己的快捷方式目录（副本是 shortcuts\\副本N）。"""
+        home = str(getattr(self, "shortcut_home", "") or "").strip()
+        return home or shortcut_dir()
 
     def _skin_key(self):
         key = str(self._data().get("skin") or "dark").lower()
@@ -2918,9 +2936,12 @@ class DeskBook(QWidget):
                 hidden.append(path)
             offsets.pop(path, None)
         data["hidden"] = hidden
+        cleaned = sum(1 for path in paths if self._recycle_own_shortcut(path))
         self._save()
         self.clear_selection()
         self.reload()
+        if cleaned:
+            self._flash("移出 %d 项，其中 %d 个 shortcuts 快捷方式也丢进回收站了" % (len(paths), cleaned))
         return len(paths)
 
     def launch(self, cell):
@@ -3243,6 +3264,8 @@ class DeskBook(QWidget):
         if data.get("hidden"):
             menu.addSeparator()
             menu.addAction("把移出的都放回来", self._restore_all)
+        menu.addSeparator()
+        menu.addAction("清理 shortcuts 里没用的快捷方式", self._sweep_shortcut_dir)
         return menu
 
     # ---------- 视图与排序
@@ -3499,6 +3522,111 @@ class DeskBook(QWidget):
         self.reload()
         self._flash("已还回 %s" % (os.path.dirname(back) or back))
 
+    def _recycle_own_shortcut(self, path):
+        """从面板撤下来的东西：当初自动建在 shortcuts 里的快捷方式一并丢进回收站。
+
+        留着的后果就是 shortcuts 越攒越多——用户压根不会去自己清那个目录。
+        丢的是回收站（能恢复），并且还被别的格子 / 板子用着的绝不删。
+        """
+        path = str(path or "")
+        if not path or not os.path.isfile(path):
+            return False
+        base = self._shortcut_home()
+        try:
+            here = os.path.normcase(os.path.abspath(path))
+            root = os.path.normcase(os.path.abspath(base))
+            if os.path.commonpath([here, root]) != root or here == root:
+                return False
+        except ValueError:
+            return False
+        if self._shortcut_still_used(path):
+            return False
+        return desk_dnd.recycle(path)
+
+    def _shortcut_still_used(self, path):
+        """这个文件还被面板 / 底排 / 某块板子引用着吗（hidden 不算，那是「已经撤下来」的意思）。"""
+        key = os.path.normcase(str(path))
+        data = self._data()
+        for group in ("items", "dock"):
+            for item in data.get(group) or []:
+                if os.path.normcase(str(item)) == key:
+                    return True
+        for win in self.cfg.get("windows") or []:
+            if not isinstance(win, dict):
+                continue
+            for entry in win.get("items") or []:
+                value = entry.get("path") if isinstance(entry, dict) else entry
+                if value and os.path.normcase(str(value)) == key:
+                    return True
+        return self._other_panel_uses(path)
+
+    def _other_panel_uses(self, path):
+        """别的面板（主面板 / 其它副本）还引用着这个文件吗。
+
+        副本各有一块面板、各自的 shortcuts 子目录，但用户完全可能把同一个
+        快捷方式放到两块面板上：清自己那摊时绝不能把人家还在用的删掉。
+        """
+        key = os.path.normcase(str(path))
+
+        def _hit(data):
+            if not isinstance(data, dict):
+                return False
+            for group in ("items", "dock"):
+                for item in data.get(group) or []:
+                    if os.path.normcase(str(item)) == key:
+                        return True
+            for win in data.get("windows") or []:
+                if not isinstance(win, dict):
+                    continue
+                for entry in win.get("items") or []:
+                    value = entry.get("path") if isinstance(entry, dict) else entry
+                    if value and os.path.normcase(str(value)) == key:
+                        return True
+            return False
+
+        root = getattr(self, "_root_cfg", None)
+        if isinstance(root, dict) and root is not self.cfg and _hit(root):
+            return True
+        try:
+            from desk_config import MAX_PANELS, load_panel
+        except Exception:
+            return False
+        for index in range(1, MAX_PANELS):
+            if index == getattr(self, "panel_index", 0):
+                continue
+            try:
+                if _hit(load_panel(index)):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _sweep_shortcut_dir(self, quiet=False):
+        """扫一遍这块面板的快捷方式目录：没人引用的全丢回收站，返回清掉几个。"""
+        base = self._shortcut_home()
+        if not base or not os.path.isdir(base):
+            if not quiet:
+                self._flash("没有 shortcuts 目录，没什么可清的")
+            return 0
+        removed = 0
+        for name in list(os.listdir(base)):
+            if not name.lower().endswith((".lnk", ".url")):
+                continue
+            full = os.path.join(base, name)
+            if not os.path.isfile(full):
+                continue
+            if self._shortcut_still_used(full):
+                continue
+            if desk_dnd.recycle(full):
+                removed += 1
+        if not quiet:
+            self._flash(
+                "清掉 %d 个没人用的快捷方式（都在回收站）" % removed
+                if removed
+                else "shortcuts 里没有多余的快捷方式"
+            )
+        return removed
+
     def _hide_item(self, cell):
         data = self._data()
         path = cell.path
@@ -3507,8 +3635,12 @@ class DeskBook(QWidget):
         if path not in data["hidden"]:
             data["hidden"].append(path)
         (data.get("offsets") or {}).pop(path, None)
+        # 自动建在 shortcuts 里的那份快捷方式跟着走人（进回收站），否则那里越攒越多
+        cleaned = self._recycle_own_shortcut(path)
         self._save()
         self.reload()
+        if cleaned:
+            self._flash("已移出，shortcuts 里那份快捷方式也丢进回收站了")
 
     def _to_dock(self, cell):
         data = self._data()
@@ -3641,11 +3773,17 @@ class DeskBook(QWidget):
                 ext = os.path.splitext(path)[1].lower()
                 if ext in shortcut_ext:
                     continue                      # 快捷方式交给 stage_drop 自己搬
-                made = desk_dnd.make_shortcut(path)
+                made = desk_dnd.make_shortcut(path, self._shortcut_home())
                 if made and made not in items and made not in dock:
                     stage_now.remove(path)
                     extra_lnks.append(made)
-        staged = desk_dnd.stage_drop(stage_now, ask=op, confirm=False) if stage_now else []
+        staged = (
+            desk_dnd.stage_drop(
+                stage_now, ask=op, confirm=False, home=self._shortcut_home()
+            )
+            if stage_now
+            else []
+        )
         staged.extend(extra_lnks)
         added = 0
         failed = 0
@@ -3740,7 +3878,9 @@ class DeskBook(QWidget):
         items = [str(p) for p in (data.get("items") or [])]
         dock = [str(p) for p in (data.get("dock") or [])]
         hidden = [str(p) for p in (data.get("hidden") or [])]
-        staged = desk_dnd.stage_drop(paths, ask, self, self.mapToGlobal(pos))
+        staged = desk_dnd.stage_drop(
+            paths, ask, self, self.mapToGlobal(pos), home=self._shortcut_home()
+        )
         if not staged:
             return 0
         fresh = [p for p in staged if p not in items and p not in dock]

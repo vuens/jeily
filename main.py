@@ -336,8 +336,10 @@ class App(QObject):
         self._nudge_bufs = {}          # 每条连接一份字节缓冲（多选时会同时来好几条）
         self._pending_cmds = []        # 攒着的右键菜单命令，见 _queue_page_cmd
         self._cmd_timer = None
-        # 任务栏上的小方块：第 0 枚是主按钮，后面是副本（各管各的位置/大小/图标）
+        # 任务栏上的小方块：第 0 枚是主按钮，后面是副本（各管各的位置/大小/图标，
+        # 也各管各的面板：第 i 枚开的就是第 i 块面板）
         self.pins: list = []
+        self._panel_books: dict = {}   # 副按钮各自那块面板（用到才建）
         self._last_pin = None          # 最近点的那一枚：面板弹在它正上方
         # 桌面窗口：摆在桌面上那几块自留地（主按钮配置里点「＋ 添加桌面窗口」加的）
         self.wins: list = []
@@ -370,16 +372,100 @@ class App(QObject):
     # ---------- 面板（延迟创建）
     @property
     def book(self):
-        if self._book is None:
-            from deskbook import DeskBook
+        return self.book_of(0)
 
-            self._book = DeskBook(self.cfg)
-            # 面板顶排那个「程序配置」按钮，走的就是托盘「配置…」这一套（同一份面板、同一套落盘/预览）
-            self._book.on_open_prefs = self._open_prefs
-            # 自动隐藏时别把"鼠标正停在任务栏小方块上"当成离开
-            self._book.pin_rect_provider = self._pin_rect
-            self._book.pin_rects_provider = self._pin_rects
-        return self._book
+    def book_of(self, index: int = 0):
+        """第 index 块面板：0 = 主按钮那块，1 起 = 各副本自己那块。
+
+        副本面板是独立的一份配置（panels\\panelN.dat）、独立的快捷方式目录
+        （shortcuts\\副本N），跟主面板互不干扰；第一次用到才建。
+        """
+        try:
+            index = max(0, int(index))
+        except Exception:
+            index = 0
+        if index == 0:
+            if self._book is None:
+                from deskbook import DeskBook
+
+                self._book = DeskBook(self.cfg)
+                # 面板顶排那个「程序配置」按钮，走的就是托盘「配置…」这一套（同一份面板、同一套落盘/预览）
+                self._book.on_open_prefs = self._open_prefs
+                # 自动隐藏时别把"鼠标正停在任务栏小方块上"当成离开
+                self._book.pin_rect_provider = self._pin_rect
+                self._book.pin_rects_provider = self._pin_rects
+            return self._book
+        book = self._panel_books.get(index)
+        if book is not None:
+            return book
+        from desk_config import load_panel, panel_shortcut_dir, save_panel
+        from deskbook import DeskBook
+
+        cfg = load_panel(index, self.cfg)
+        box = {}
+
+        def _save(i=index, box=box):
+            book_ref = box.get("book")
+            if book_ref is not None:
+                save_panel(i, book_ref.cfg)
+
+        book = DeskBook(
+            cfg,
+            panel_index=index,
+            save_hook=_save,
+            shortcut_home=panel_shortcut_dir(index),
+            root_cfg=self.cfg,
+        )
+        box["book"] = book
+        book.on_open_prefs = self._open_prefs
+        book.pin_rect_provider = self._pin_rect
+        book.pin_rects_provider = self._pin_rects
+        self._panel_books[index] = book
+        return book
+
+    def _books_in_use(self):
+        """已经建出来的面板（主 + 副本），用来「一次只留一块」。"""
+        out = []
+        if self._book is not None:
+            out.append(self._book)
+        out.extend(self._panel_books.values())
+        return out
+
+    def _drop_panel(self, index: int):
+        """副本被删掉了：它那块面板、它的配置、它的 shortcuts\\副本N 一起收掉（进回收站）。"""
+        try:
+            index = int(index)
+        except Exception:
+            return
+        if index <= 0:
+            return
+        book = self._panel_books.pop(index, None)
+        if book is not None:
+            try:
+                book.close()
+            except Exception:
+                pass
+            try:
+                book.deleteLater()
+            except Exception:
+                pass
+        try:
+            from desk_config import drop_panel
+
+            drop_panel(index)
+        except Exception:
+            pass
+        try:
+            from desk_config import shortcut_dir
+
+            folder = os.path.join(shortcut_dir(), "副本%d" % index)
+            if os.path.isdir(folder):
+                from desk_dnd import recycle
+
+                if not recycle(folder):
+                    shutil.rmtree(folder, ignore_errors=True)
+        except Exception:
+            pass
 
     def _pin_rects(self):
         """所有露着的小方块（主 + 副本）：点哪一个都不算「点面板外面」。"""
@@ -441,7 +527,11 @@ class App(QObject):
 
     def _on_pin_click(self, widget):
         self._last_pin = widget
-        self._toggle()
+        try:
+            index = self.pins.index(widget)
+        except ValueError:
+            index = 0
+        self._toggle(index)
 
     # ---------- 托盘
     def _build_tray(self):
@@ -540,17 +630,24 @@ class App(QObject):
         try:
             from pin_store import ensure
 
-            self._apply_pins(ensure(self.cfg))
+            self._apply_pins(ensure(self.cfg), prune=True)
         except Exception as exc:  # noqa: BLE001
             print("任务栏小按钮没摆上：%r" % (exc,), flush=True)
 
-    def _apply_pins(self, pins):
-        """把清单摆到任务栏上：缺几枚建几枚，多出来的收起。"""
+    def _apply_pins(self, pins, prune: bool = False):
+        """把清单摆到任务栏上：缺几枚建几枚，多出来的收起。
+
+        prune=True 表示这次是「真的改了配置」（不是设置面板里的预览）：被删掉的
+        副本，它那块面板和 shortcuts\\副本N 一起收掉。
+        """
         from pin_store import from_legacy, norm_pin
 
         pins = [norm_pin(p) for p in (pins or [])] or [from_legacy(self.cfg)]
         if not any(pin.get("place") for pin in pins) and not self.pins:
             return                  # 全关着、也没建过半枚：别为了关掉去加载模块
+        if prune:
+            for index in [i for i in self._panel_books if i >= len(pins)]:
+                self._drop_panel(index)
         self._ensure_pins(len(pins))
         for order, (widget, pin) in enumerate(zip(self.pins, pins)):
             widget.priority = order
@@ -796,14 +893,43 @@ class App(QObject):
                 return
             self._toggle()
 
-    def _toggle(self):
+    def _toggle(self, index: int = 0):
+        """开合第 index 块面板：点哪一枚小方块就开它自己那块，别的先收起来。"""
         self._sync_win_skin()
-        self.book.toggle()
+        try:
+            index = max(0, int(index))
+        except Exception:
+            index = 0
+        book = self.book_of(index)
+        for other in self._books_in_use():
+            if other is book:
+                continue
+            try:
+                if other.isVisible():
+                    other.hide()
+            except Exception:
+                pass
+        book.toggle()
 
     def _warm_book(self):
         """开机空闲时先把面板建出来（含所有图标），第一次点小方块就不用现建现读。"""
         try:
             self.book
+        except Exception:
+            pass
+        # 副本各有一块面板，也趁空闲一块块热起来（隔一会儿建一块，别在开机那一下挤在一起）
+        try:
+            from pin_store import ensure
+
+            count = min(len(ensure(self.cfg)), MAX_PINS)
+        except Exception:
+            count = 1
+        for index in range(1, count):
+            QTimer.singleShot(400 * index, lambda i=index: self._warm_one(i))
+
+    def _warm_one(self, index: int):
+        try:
+            self.book_of(index)
         except Exception:
             pass
 
@@ -819,13 +945,13 @@ class App(QObject):
             pass
 
     def _on_hotkey(self, slot: int = 0):
-        """按了第 slot 枚的快捷键：面板就开在那一枚正上方（再按一次收起）。"""
+        """按了第 slot 枚的快捷键：它自己那块面板开在那一枚正上方（再按一次收起）。"""
         try:
             if 0 <= slot < len(self.pins):
                 self._last_pin = self.pins[slot]
         except Exception:
             pass
-        self._toggle()
+        self._toggle(slot)
 
     def _add_files(self):
         self.book.show_desk()

@@ -209,6 +209,52 @@ def _com_ready() -> bool:
     return bool(_OLE_STATE[0])
 
 
+def recycle(path: str) -> bool:
+    """把文件 / 文件夹丢进回收站（还能恢复），不是直接抹掉。
+
+    面板里「从面板移出」的东西，当初是自动建在 shortcuts 里的快捷方式，
+    撤下来之后原样留着只会越攒越多，所以走这条。
+    """
+    if os.name != "nt":
+        return False
+    path = str(path or "")
+    if not path or not os.path.exists(path):
+        return False
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [
+            ("hwnd", ctypes.c_void_p),
+            ("wFunc", ctypes.c_uint),
+            ("pFrom", ctypes.c_void_p),
+            ("pTo", ctypes.c_void_p),
+            ("fFlags", ctypes.c_ushort),
+            ("fAnyOperationsAborted", ctypes.c_int),
+            ("hNameMappings", ctypes.c_void_p),
+            ("lpszProgressTitle", ctypes.c_void_p),
+        ]
+
+    FO_DELETE = 3
+    FOF_SILENT = 0x0004
+    FOF_NOCONFIRMATION = 0x0010
+    FOF_ALLOWUNDO = 0x0040
+    FOF_NOERRORUI = 0x0400
+    buf = ctypes.create_unicode_buffer(os.path.abspath(path) + "\0", 4096)
+    op = SHFILEOPSTRUCTW()
+    op.wFunc = FO_DELETE
+    op.pFrom = ctypes.cast(buf, ctypes.c_void_p)
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+    try:
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell32.SHFileOperationW.argtypes = [ctypes.POINTER(SHFILEOPSTRUCTW)]
+        shell32.SHFileOperationW.restype = ctypes.c_int
+        rc = shell32.SHFileOperationW(ctypes.byref(op))
+    except Exception:  # noqa: BLE001
+        return False
+    if rc != 0 or op.fAnyOperationsAborted:
+        return False
+    return not os.path.exists(path)
+
+
 def _lnk_target_fast(path: str) -> str:
     """进程内读一个 .lnk 的目标路径，失败返回空串。"""
     if os.name != "nt" or not _com_ready():
@@ -523,13 +569,21 @@ def restore_many(paths) -> list[str]:
     return out
 
 
-def make_shortcut(target: str):
-    """给程序或文件夹建一个 .lnk（WScript.Shell，不引第三方库）。"""
+def make_shortcut(target: str, home: str = ""):
+    """给程序或文件夹建一个 .lnk（WScript.Shell，不引第三方库）。
+
+    home: 快捷方式放哪个目录。不传就用主面板那个 shortcuts；副本面板传自己的
+    shortcuts\\副本N，各面板的快捷方式就不搅在一起了。
+    """
     if os.name != "nt":
         return None
-    folder = shortcut_dir()
+    folder = str(home or "").strip() or shortcut_dir()
     if not folder:
         return None
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except Exception:
+        pass
     # 已经有指向同一个东西的快捷方式，直接复用（不然拖两次就变成「脚本 (2)」）
     want = os.path.normcase(os.path.normpath(str(target)))
     for old, tgt in lnk_targets(folder):
@@ -578,16 +632,20 @@ def make_shortcut(target: str):
 
 # ---------------------------------------------------------------- 拖入处理
 
-def stage_drop(paths: list[str], ask=None, parent=None, anchor=None, confirm=True) -> list[str]:
+def stage_drop(
+    paths: list[str], ask=None, parent=None, anchor=None, confirm=True, home: str = ""
+) -> list[str]:
     """快捷方式和桌面虚拟项都问一句复制还是移动；程序/文件夹自动建快捷方式。
 
     ask: "copy" / "move" / "skip"，传了就不弹菜单（自检用）。
     anchor: 松手那一点的屏幕坐标，用来把「确定移动吗」摆到面板旁边（认屏用）。
     confirm: 移动时要不要再问一句「确定移动吗」。资源管理器右键菜单里点「移动到
              捷易理」时用户已经明说了要移动，那边传 False，不再二次确认。
+    home: 快捷方式落哪个目录（副本面板传自己的，空 = 主面板的 shortcuts）。
     """
     from PyQt6.QtCore import QTimer
 
+    home = str(home or "").strip()
     shortcut_ext = (".lnk", ".url")
     app_ext = (".exe", ".bat", ".cmd", ".com", ".msi", ".appref-ms")
     virtuals = [p for p in paths if is_shell_path(p)]
@@ -599,7 +657,7 @@ def stage_drop(paths: list[str], ask=None, parent=None, anchor=None, confirm=Tru
     for path in others:
         is_app = os.path.isdir(path) or os.path.splitext(path)[1].lower() in app_ext
         # 程序 / 文件夹 → 给它建个快捷方式；普通文件（图片、文档…）直接放原文件
-        staged.append((make_shortcut(path) or path) if is_app else path)
+        staged.append((make_shortcut(path, home) or path) if is_app else path)
     if not links and not virtuals:
         return staged
 
@@ -623,7 +681,7 @@ def stage_drop(paths: list[str], ask=None, parent=None, anchor=None, confirm=Tru
                     700,
                     lambda c=clsid, want=(mode == "copy"): set_desk_icon(c, want),
                 )
-    folder = shortcut_dir()
+    folder = home or shortcut_dir()
     if mode in ("copy", "move") and folder:
         for path in links:
             ext = os.path.splitext(path)[1].lower()

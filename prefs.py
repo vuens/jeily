@@ -223,7 +223,11 @@ class PrefsDialog(QDialog):
         self.tab_box.setSpacing(4)
         self.tab_box.setContentsMargins(0, 4, 0, 0)
         rail.addLayout(self.tab_box)
-        tip = QLabel("每一枚都能单独设快捷键、位置、大小、图标；最多 6 枚。")
+        tip = QLabel(
+            "每一枚都能单独设快捷键、位置、大小、图标，最多 6 枚。\n"
+            "副本还各有自己的一块面板：图标、分页、底排、外观都独立，"
+            "快捷方式存在 shortcuts\\副本N 里，跟主面板互不干扰。"
+        )
         tip.setObjectName("hint")
         tip.setWordWrap(True)
         tip.setContentsMargins(2, 6, 2, 0)
@@ -518,10 +522,12 @@ class PrefsDialog(QDialog):
         self.add_copy_btn.setEnabled(not full)
         self.add_copy_btn.setToolTip(
             "最多 %d 个副本（一共 %d 枚）" % (pin_store.MAX_COPIES, pin_store.MAX_PINS)
-            if full else "再加一枚独立的小方块")
+            if full else "再加一枚独立的小方块（点它开的是它自己的那块面板）")
         self.del_copy_btn.setEnabled(self._index > 0)
+        self.del_copy_btn.setToolTip(
+            "删掉这一枚副本：它那块面板和 shortcuts\\副本N 一起丢回收站"
+            if self._index > 0 else "主按钮删不掉")
         self.rail_hint.setText("主按钮 1 枚 + 副本 %d/%d" % (copies, pin_store.MAX_COPIES))
-
     def select_tab(self, index: int):
         if index < 0 or index >= len(self._pins) or index == self._index:
             self._refresh_rail()

@@ -2397,6 +2397,86 @@ def run_selftest(cfg) -> bool:
     book.cfg["icons"] = {}
     book.reload()
 
+    # ---- 34d) 从面板移出时，自动建在 shortcuts 里的快捷方式一并进回收站
+    _sc_dir = _dnd.shortcut_dir()
+    os.makedirs(_sc_dir, exist_ok=True)
+    _leftover = os.path.join(_sc_dir, "残留的快捷方式.lnk")
+    open(_leftover, "w", encoding="utf-8").write("dummy")
+    _outside = os.path.join(_home, "面板外的快捷方式.lnk")
+    open(_outside, "w", encoding="utf-8").write("dummy")
+    chk("只有 shortcuts 目录里的才归我们管，别处的不碰",
+        book._recycle_own_shortcut(_outside) is False and os.path.exists(_outside), "")
+    _saved_items4 = list(book.cfg.get("items") or [])
+    book.cfg["items"] = list(_saved_items4) + [_leftover]
+    book._set_page_of(_leftover, 0)
+    book.reload()
+    _left_cell = next((c for c in book._cells if c.path == _leftover), None)
+    book._hide_item(_left_cell)
+    chk("「从面板移出」之后 shortcuts 里那份快捷方式也没了（进回收站，能捞回来）",
+        _left_cell is not None and not os.path.exists(_leftover)
+        and _leftover not in (book.cfg.get("items") or []), "")
+    _dnd.recycle(_outside)
+
+    # 还在用的绝不删；没人用的才被扫掉
+    _keep = os.path.join(_sc_dir, "还在用的快捷方式.lnk")
+    _orphan = os.path.join(_sc_dir, "没人用的快捷方式.lnk")
+    open(_keep, "w", encoding="utf-8").write("k")
+    open(_orphan, "w", encoding="utf-8").write("o")
+    book.cfg["items"] = list(_saved_items4) + [_keep]
+    book._set_page_of(_keep, 0)
+    book.reload()
+    _swept = book._sweep_shortcut_dir(quiet=True)
+    chk("「清理 shortcuts 里没用的快捷方式」只清没人引用的，面板上那颗留着",
+        os.path.exists(_keep) and not os.path.exists(_orphan) and _swept >= 1, "cleared=%d" % _swept)
+    _dnd.recycle(_keep)
+    book.cfg["items"] = _saved_items4
+    book.reload()
+
+    # ---- 34e) 副本各有一块自己的面板：配置另一个文件、快捷方式另一个目录
+    import desk_config as _dcfg
+
+    _hit_own = os.path.join(_dcfg.panel_path(0), "panel0")
+    _panel1 = _dcfg.load_panel(1, book.cfg)
+    chk("新建的副本面板：图标空白开局、外观借主面板的",
+        _panel1.get("items") == [] and _panel1.get("skin") == book.cfg.get("skin"), "")
+    _copy_book = DeskBook(
+        _panel1,
+        panel_index=1,
+        save_hook=lambda: _dcfg.save_panel(1, _copy_book.cfg),
+        shortcut_home=_dcfg.panel_shortcut_dir(1),
+        root_cfg=book.cfg,
+    )
+    _copy_book.reload()
+    _fold1 = os.path.join(_home, "副本用的文件夹")
+    os.makedirs(_fold1, exist_ok=True)
+    _staged_c = _dnd.stage_drop(
+        [_fold1], ask="copy", confirm=False, home=_copy_book._shortcut_home()
+    )
+    chk("副本面板拖进来的快捷方式落在 shortcuts\\副本1 里",
+        bool(_staged_c)
+        and os.path.basename(os.path.dirname(_staged_c[0])) == "副本1",
+        str(_staged_c))
+    _copy_book.cfg["items"] = list(_staged_c)
+    _copy_book._save()
+    chk("副本面板的内容存进 panels\\panel1.dat，主配置那份没被写脏",
+        os.path.exists(_dcfg.panel_path(1))
+        and _dcfg.load_panel(1).get("items") == list(_staged_c)
+        and _dcfg.load_panel(1).get("items") != (book.cfg.get("items") or []),
+        str(_dcfg.load_panel(1).get("items")))
+    # 主面板也用着副本目录里那颗 → 清副本目录时不许动它
+    _root_keep = list(book.cfg.get("items") or [])
+    _copy_book.cfg["items"] = []
+    book.cfg["items"] = _root_keep + [_staged_c[0]]
+    _n2 = _copy_book._sweep_shortcut_dir(quiet=True)
+    chk("主面板也用着的那颗快捷方式，清副本目录时不动它",
+        os.path.exists(_staged_c[0]) and _n2 == 0, "cleared=%d" % _n2)
+    book.cfg["items"] = _root_keep
+    _copy_book.close()
+    try:
+        _copy_book.deleteLater()
+    except Exception:
+        pass
+
     _bw = _dw.DesktopWindow(dict(fake_win_cfg, cols=2, rows=2, items=[]))
     _bw.show()
     _QT.qWait(120)
