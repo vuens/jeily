@@ -26,7 +26,7 @@ import zlib
 APP_NAME = "捷易理"
 APP_ID = "Jeily"
 APP_ID_LEGACY = "JieYiLi"
-APP_VERSION = "1.1.9"
+APP_VERSION = "1.1.10"
 # 出包日期：每次重新打包跟着改。界面上（托盘、配置面板、说明页）都显示它，
 # 拿到一份 exe 看这一行就知道是哪一版，不用去猜。
 APP_BUILD = "2026-12-29"

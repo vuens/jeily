@@ -830,6 +830,14 @@ class App(QObject):
 
         wins = list(wins or [])[:MAX_WINDOWS]
         self.cfg["windows"] = wins
+        # 一块板一个 board 夹子：老配置里堆在 board 根上的搬进自己那块，面板改名夹子跟着改
+        try:
+            from desktwin import migrate_board
+
+            if migrate_board(self.cfg):
+                save_config(self.cfg)
+        except Exception as exc:  # noqa: BLE001
+            print("board 夹子归位失败：%r" % (exc,), flush=True)
         while len(self.wins) < len(wins):
             self.wins.append(self._new_win_widget(norm_win({}, len(self.wins))))
         for index, (widget, cfg) in enumerate(zip(self.wins, wins)):

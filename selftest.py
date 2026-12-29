@@ -1907,11 +1907,12 @@ def run_selftest(cfg) -> bool:
             _copied == [_copy_src] and os.path.exists(_copy_src), str(_copied))
 
         _moved = win_a.stage_paths([_move_src], "move")
-        _board_dir = os.path.join(_data_dir(), "board")
-        chk("拖入选「移动」：原件搬进程序目录 board 文件夹、原位置没了",
+        # 一块板一个夹子：board\<面板名>\（面板名取这块板现在的标题）
+        _panel_dir = _dw.panel_board_dir(win_a.cfg, 0, None)
+        chk("拖入选「移动」：原件搬进这块板自己的 board 夹子、原位置没了",
             len(_moved) == 1 and _moved[0] != _move_src
             and os.path.exists(_moved[0]) and not os.path.exists(_move_src)
-            and os.path.normcase(os.path.dirname(_moved[0])) == os.path.normcase(_board_dir),
+            and os.path.normcase(os.path.dirname(_moved[0])) == os.path.normcase(_panel_dir),
             str(_moved))
 
         os.environ["JIEYILI_BOARD_DROP"] = "move"

@@ -145,6 +145,7 @@ def norm_win(raw: Any, index: int = 0) -> dict:
         "title_bar": bool(raw.get("title_bar", True)),
         "locked": bool(raw.get("locked", False)),
         "visible": bool(raw.get("visible", True)),
+        "board_folder": str(raw.get("board_folder") or "").strip()[:60],
         "items": items,
     }
 
@@ -167,12 +168,58 @@ def load_windows(cfg: dict) -> list[dict]:
 
 # ---------------------------------------------------------------- board 目录
 # 往桌面窗口里「移动」时，原件会被搬到程序目录的 board 文件夹；从板子里删掉后又
-# 搬回原位。搬不回去的（来路丢了 / 原件位置又有东西）就成孤儿，攒着白占地方 ——
-# 下面这几个函数负责认出来并收进回收站。
-def board_dir() -> str:
+# 搬回原位。搬不回去的（来路丢了 / 原件位置又有东西）就成孤儿，攒着白占地方。
+#
+# 一块板子一个夹子：board\<面板名>\。几块板各自分开放，删掉一块板不会牵动别的板；
+# 面板改名，夹子跟着改名，条目的路径一起改。以前都堆在 board 根上的，启动时自动归位。
+_BAD_CHARS = '\\/:*?"<>|'
+
+
+def board_root() -> str:
     from desk_config import data_dir
 
     return os.path.join(data_dir(), "board")
+
+
+def board_dir() -> str:                    # 老名字，留着给别处用
+    return board_root()
+
+
+def folder_name(title, index: int = 0) -> str:
+    """面板名直接当文件夹名：去掉 Windows 不许的字符。"""
+    name = str(title or "").strip()
+    for ch in _BAD_CHARS:
+        name = name.replace(ch, "_")
+    name = name.strip(" .")
+    return name or window_label(index)
+
+
+def panel_folder_names(cfg: dict) -> list[str]:
+    """每块板该用的夹子名（重名时后面那块补 (2)）。"""
+    out: list[str] = []
+    taken: set[str] = set()
+    wins = (cfg or {}).get("windows") or []
+    for index, win in enumerate(wins):
+        title = win.get("title") if isinstance(win, dict) else ""
+        desired = folder_name(title, index)
+        base, n = desired, 2
+        while desired.lower() in taken:
+            desired = "%s (%d)" % (base, n)
+            n += 1
+        taken.add(desired.lower())
+        out.append(desired)
+    return out
+
+
+def panel_board_dir(win: dict, index: int = 0, cfg: dict | None = None) -> str:
+    """这块板自己的夹子：board 下面那个跟面板同名的文件夹。"""
+    stored = str(win.get("board_folder") or "")
+    if stored:
+        return os.path.join(board_root(), stored)
+    names = panel_folder_names(cfg or {"windows": [win]})
+    name = names[index] if index < len(names) else folder_name(win.get("title"), index)
+    win["board_folder"] = name
+    return os.path.join(board_root(), name)
 
 
 def _norm(path: str) -> str:
@@ -190,6 +237,15 @@ def _lnk_target(path: str) -> str:
         return str(_lnk_target_fast(path) or "")
     except Exception:  # noqa: BLE001
         return ""
+
+
+def _is_shell(path: str) -> bool:
+    try:
+        from desk_icons import is_shell_path
+
+        return is_shell_path(str(path or ""))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def board_in_use(cfg: dict | None = None) -> set[str]:
@@ -233,23 +289,134 @@ def board_in_use(cfg: dict | None = None) -> set[str]:
     return used
 
 
+def _rekey_moved(old: str, new: str):
+    """搬了位置，把「来路」记录跟着挪一下键。"""
+    try:
+        from desk_dnd import _save_moved, load_moved
+
+        data = load_moved()
+        if old in data:
+            data[new] = data.pop(old)
+            _save_moved(data)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _move_into(path: str, folder: str) -> str:
+    """把 path 挪进 folder（重名换名），返回新路径；挪不动就原样返回。"""
+    from desk_dnd import free_name
+
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except Exception:  # noqa: BLE001
+        return path
+    base = os.path.basename(path.rstrip("\\/"))
+    stem, ext = os.path.splitext(base)
+    dst = os.path.join(folder, base)
+    if os.path.exists(dst):
+        dst = free_name(folder, stem, ext)
+    try:
+        shutil.move(path, dst)
+    except Exception:  # noqa: BLE001
+        return path
+    _rekey_moved(path, dst)
+    return dst
+
+
+def migrate_board(cfg: dict) -> bool:
+    """把各块板搬进来的东西归到自己那块板的夹子里；面板改名时夹子跟着改。改了返回 True。"""
+    wins = (cfg or {}).get("windows")
+    if not isinstance(wins, list):
+        return False
+    root = board_root()
+    names = panel_folder_names(cfg)
+    changed = False
+    for index, win in enumerate(wins):
+        if not isinstance(win, dict):
+            continue
+        desired = names[index] if index < len(names) else folder_name(win.get("title"), index)
+        old = str(win.get("board_folder") or "")
+        target = os.path.join(root, desired)
+        if old and old != desired:
+            old_path = os.path.join(root, old)
+            if os.path.isdir(old_path) and not os.path.exists(target):
+                try:
+                    os.rename(old_path, target)          # 面板改名：夹子跟着改
+                    head = _norm(old_path) + os.sep
+                    for it in win.get("items") or []:
+                        p = str(it.get("path") or "")
+                        if p and _norm(p).startswith(head):
+                            newp = target + p[len(old_path):]
+                            _rekey_moved(p, newp)
+                            it["path"] = newp
+                            changed = True
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            os.makedirs(target, exist_ok=True)
+        except Exception:  # noqa: BLE001
+            continue
+        # 以前堆在 board 根上的条目：搬进自己这块的夹子
+        for it in win.get("items") or []:
+            p = str(it.get("path") or "")
+            if not p or _is_shell(p):
+                continue
+            if os.path.dirname(_norm(p)) == _norm(root) and os.path.exists(p):
+                newp = _move_into(p, target)
+                if newp != p:
+                    it["path"] = newp
+                    changed = True
+        if win.get("board_folder") != desired:
+            win["board_folder"] = desired
+            changed = True
+    return changed
+
+
 def sweep_board(cfg: dict | None = None) -> list[str]:
-    """board 里既没板子引用、也没来路记录的残留，收进回收站。返回清掉的路径。"""
-    folder = board_dir()
-    if not os.path.isdir(folder):
+    """board 里没人用的残留收进回收站（板子 / 快捷方式 / 搬家记录都算「在用」）。"""
+    root = board_root()
+    if not os.path.isdir(root):
         return []
     try:
         from desk_dnd import recycle
     except Exception:  # noqa: BLE001
         return []
+    if cfg is None:
+        try:
+            from desk_config import load_config
+
+            cfg = load_config()
+        except Exception:  # noqa: BLE001
+            cfg = {}
     used = board_in_use(cfg)
+    names = {n.lower() for n in panel_folder_names(cfg)}
     gone: list[str] = []
-    for name in sorted(os.listdir(folder)):
-        path = os.path.join(folder, name)
+
+    def _sweep_one(path: str):
         if _norm(path) in used:
-            continue
+            return
+        if os.path.isdir(path) and not os.listdir(path):
+            try:
+                os.rmdir(path)                   # 空夹子直接删掉，不用进回收站
+                gone.append(path)
+            except OSError:
+                pass
+            return
         if recycle(path):
             gone.append(path)
+
+    for name in sorted(os.listdir(root)):
+        path = os.path.join(root, name)
+        if os.path.isdir(path):
+            for sub in sorted(os.listdir(path)):
+                _sweep_one(os.path.join(path, sub))
+            if not os.listdir(path):
+                try:
+                    os.rmdir(path)
+                except OSError:
+                    pass
+        else:
+            _sweep_one(path)
     return gone
 
 
@@ -1036,20 +1203,19 @@ class DesktopWindow(QWidget):
         self.add_paths(self.stage_paths(paths, mode))
 
     def stage_paths(self, paths, mode: str = "copy") -> list[str]:
-        """移动就把原件真的搬进程序目录的 board 文件夹；复制只记路径，原件不动。"""
+        """移动就把原件真的搬进这块板自己的 board 夹子（board\\<面板名>）；复制只记路径，原件不动。"""
         paths = [str(p) for p in (paths or [])]
         if mode != "move":
             return paths
-        from desk_config import data_dir
-
-        folder = os.path.join(data_dir(), "board")
+        folder = panel_board_dir(self.cfg, int(getattr(self, "index", 0)),
+                                 getattr(self, "root_cfg", None))
         try:
             os.makedirs(folder, exist_ok=True)
         except Exception:
             return paths
         from desk_dnd import note_moved
 
-        used = board_in_use()
+        used = board_in_use(getattr(self, "root_cfg", None))
         out: list[str] = []
         for path in paths:
             if not os.path.exists(path):
