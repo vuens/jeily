@@ -165,6 +165,111 @@ def load_windows(cfg: dict) -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- board 目录
+# 往桌面窗口里「移动」时，原件会被搬到程序目录的 board 文件夹；从板子里删掉后又
+# 搬回原位。搬不回去的（来路丢了 / 原件位置又有东西）就成孤儿，攒着白占地方 ——
+# 下面这几个函数负责认出来并收进回收站。
+def board_dir() -> str:
+    from desk_config import data_dir
+
+    return os.path.join(data_dir(), "board")
+
+
+def _norm(path: str) -> str:
+    try:
+        return os.path.normcase(os.path.abspath(str(path or "")))
+    except Exception:  # noqa: BLE001
+        return os.path.normcase(str(path or ""))
+
+
+def _lnk_target(path: str) -> str:
+    """快捷方式指向哪（认不出就返回空）。"""
+    try:
+        from desk_dnd import _lnk_target_fast
+
+        return str(_lnk_target_fast(path) or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def board_in_use(cfg: dict | None = None) -> set[str]:
+    """还有谁在用 board 里的东西：各块板子的条目、快捷方式指向的、以及还记着来路的搬家记录。"""
+    if cfg is None:
+        try:
+            from desk_config import load_config
+
+            cfg = load_config()
+        except Exception:  # noqa: BLE001
+            cfg = {}
+    used: set[str] = set()
+    for win in load_windows(cfg or []) or []:
+        for it in (win.get("items") or []):
+            path = str((it or {}).get("path") or "")
+            if not path:
+                continue
+            used.add(_norm(path))
+            if path.lower().endswith(".lnk"):
+                target = _lnk_target(path)
+                if target:
+                    used.add(_norm(target))
+    # 面板（shortcuts 里那些 .lnk）也可能指着 board 里的东西
+    try:
+        from desk_config import shortcut_dir
+
+        for name in os.listdir(shortcut_dir()):
+            if name.lower().endswith(".lnk"):
+                target = _lnk_target(os.path.join(shortcut_dir(), name))
+                if target:
+                    used.add(_norm(target))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from desk_dnd import load_moved
+
+        for dest in load_moved():
+            used.add(_norm(dest))
+    except Exception:  # noqa: BLE001
+        pass
+    return used
+
+
+def sweep_board(cfg: dict | None = None) -> list[str]:
+    """board 里既没板子引用、也没来路记录的残留，收进回收站。返回清掉的路径。"""
+    folder = board_dir()
+    if not os.path.isdir(folder):
+        return []
+    try:
+        from desk_dnd import recycle
+    except Exception:  # noqa: BLE001
+        return []
+    used = board_in_use(cfg)
+    gone: list[str] = []
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if _norm(path) in used:
+            continue
+        if recycle(path):
+            gone.append(path)
+    return gone
+
+
+def _board_target(folder: str, base: str, used: set[str] | None = None) -> str:
+    """这次搬进来该落在 board 里的哪个名字：同名的孤儿先收掉，把名字腾出来再另起。"""
+    from desk_dnd import free_name, recycle
+
+    if used is None:
+        used = board_in_use()
+    stem, ext = os.path.splitext(base)
+    cand = os.path.join(folder, base)
+    if not os.path.exists(cand):
+        return cand
+    if _norm(cand) not in used:
+        recycle(cand)                       # 上次留下的孤儿，腾名字
+        if not os.path.exists(cand):
+            return cand
+    return free_name(folder, stem, ext)
+
+
 def new_window(windows: list[dict], screen: QRect | None = None) -> dict:
     """新建一块空白面板：标题按序号取，摆在已有的右边一点，别叠在一起。"""
     index = len(windows)
@@ -942,19 +1047,20 @@ class DesktopWindow(QWidget):
             os.makedirs(folder, exist_ok=True)
         except Exception:
             return paths
-        from desk_dnd import free_name, note_moved
+        from desk_dnd import note_moved
 
+        used = board_in_use()
         out: list[str] = []
         for path in paths:
             if not os.path.exists(path):
                 out.append(path)
                 continue
             base = os.path.basename(path.rstrip("\\/"))
-            stem, ext = os.path.splitext(base)
-            dst = free_name(folder, stem or base, ext)
+            dst = _board_target(folder, base, used)
             try:
                 shutil.move(path, dst)
                 note_moved(dst, path)      # 记着来路：删板子/移出时搬回原位置
+                used.add(_norm(dst))       # 这一批里刚搬进来的也算「在用」
                 out.append(dst)
             except Exception:
                 out.append(path)
@@ -1026,11 +1132,21 @@ class DesktopWindow(QWidget):
         """把当初「移动」搬进来的东西搬回它原来的位置（删板子 / 移出时用）。
 
         复制进来的本来就没动原件，不用管；返回真搬回去了几个。
+        搬不回去的孤儿顺手收掉，别在 board 里越攒越多。
         """
         from desk_dnd import restore_many
 
         paths = [str(it.get("path") or "") for it in (self.cfg.get("items") or [])]
-        return len(restore_many(paths))
+        back = len(restore_many(paths))
+        self._sweep_board()
+        return back
+
+    def _sweep_board(self) -> list[str]:
+        """board 里没人用了的收进回收站（板子 / 快捷方式 / 搬家记录都算「在用」）。"""
+        try:
+            return sweep_board(getattr(self, "root_cfg", None))
+        except Exception:  # noqa: BLE001
+            return []
 
     def remove_items(self, cells):
         """移出一批格子（一次落盘）。当初「移动」搬进来的会搬回原位置。"""
@@ -1051,6 +1167,7 @@ class DesktopWindow(QWidget):
             restore_many([str(it.get("path") or "") for it in gone])
         except Exception:
             pass
+        self._sweep_board()
 
     def open_many(self, cells):
         for cell in cells or []:
@@ -1194,6 +1311,7 @@ class DesktopWindow(QWidget):
                 out.append(("取消选择", self.clear_selection))
             out.append(None)
         out.append(("这个窗口的设置…", self._open_prefs))
+        out.append(("清理 board 里没用的东西", self._sweep_board_ui))
         out.append(("藏起标题栏" if self.cfg.get("title_bar", True) else "显示标题栏",
                     lambda: self._toggle_title()))
         out.append(("取消固定位置" if self.cfg.get("locked") else "固定位置（钉住）",
@@ -1258,6 +1376,20 @@ class DesktopWindow(QWidget):
         self.setAcceptDrops(True)
         self.update()
         self._save()
+
+    def _sweep_board_ui(self):
+        """右键「清理 board 里没用的东西」：清完弹一条提示，说清掉了几样。"""
+        gone = self._sweep_board()
+        try:
+            import toast
+
+            if gone:
+                toast.info("桌面窗口", "board 里没人用的 %d 样已收进回收站，需要还能还原。" % len(gone), 4500)
+            else:
+                toast.info("桌面窗口", "board 里没有多余的东西。", 3000)
+        except Exception:  # noqa: BLE001
+            pass
+        return gone
 
     def _remove(self):
         if self.on_remove is not None:

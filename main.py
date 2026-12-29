@@ -818,6 +818,7 @@ class App(QObject):
         widget = DesktopWindow(dict(cfg))
         widget.skin = str(self.cfg.get("skin") or "dark")
         widget.no_arrow = bool(self.cfg.get("no_arrow", True))
+        widget.root_cfg = self.cfg          # 清 board 残留时要知道别块板子在用什么
         widget.on_save = self._save_windows
         widget.on_open_prefs = self._open_prefs_for_window
         widget.on_remove = self._remove_window
@@ -880,6 +881,15 @@ class App(QObject):
                 widget.cfg["visible"] = False
                 widget.hide()
                 widget.deleteLater()
+            except Exception:
+                pass
+            # 清单里已经没有这块板了，再清一次 board：它留下的东西这回才算真没人用
+            try:
+                from desktwin import sweep_board
+
+                self.cfg["windows"] = [dict(w.cfg) for w in self.wins if isinstance(w.cfg, dict)]
+                if sweep_board(self.cfg):
+                    save_config(self.cfg)
             except Exception:
                 pass
 
