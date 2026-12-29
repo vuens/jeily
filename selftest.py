@@ -1903,8 +1903,21 @@ def run_selftest(cfg) -> bool:
             with open(_p, "w", encoding="utf-8") as _fh:
                 _fh.write("x")
         _copied = win_a.stage_paths([_copy_src], "copy")
-        chk("拖入选「复制」：只记路径、原件原地不动",
-            _copied == [_copy_src] and os.path.exists(_copy_src), str(_copied))
+        _lnk_target = ""
+        try:
+            from desk_dnd import _lnk_target_fast as _ltf
+
+            _lnk_target = _ltf(_copied[0]) if _copied else ""
+        except Exception:
+            pass
+        chk("拖入选「复制」：原件原地不动，夹子里放个指向它的快捷方式",
+            len(_copied) == 1 and os.path.exists(_copy_src)
+            and os.path.splitext(_copied[0])[1].lower() == ".lnk"
+            and os.path.normcase(os.path.dirname(_copied[0]))
+            == os.path.normcase(_dw.panel_board_dir(win_a.cfg, 0, None))
+            and _lnk_target and os.path.normcase(_lnk_target)
+            == os.path.normcase(_copy_src),
+            str(_copied) + " -> " + str(_lnk_target))
 
         _moved = win_a.stage_paths([_move_src], "move")
         # 一块板一个夹子：board\<面板名>\（面板名取这块板现在的标题）

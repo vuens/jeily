@@ -248,6 +248,16 @@ def _is_shell(path: str) -> bool:
         return False
 
 
+def _in_other_panel(path: str, cfg: dict) -> bool:
+    """这个路径是不是躺在 board 下某块板的夹子里（深度 ≥ 2）。"""
+    key = _norm(path)
+    head = _norm(board_root()) + os.sep
+    if not key.startswith(head):
+        return False
+    rest = key[len(head):]
+    return (os.sep in rest) or ("/" in rest)
+
+
 def board_in_use(cfg: dict | None = None) -> set[str]:
     """还有谁在用 board 里的东西：各块板子的条目、快捷方式指向的、以及还记着来路的搬家记录。"""
     if cfg is None:
@@ -356,15 +366,35 @@ def migrate_board(cfg: dict) -> bool:
             os.makedirs(target, exist_ok=True)
         except Exception:  # noqa: BLE001
             continue
-        # 以前堆在 board 根上的条目：搬进自己这块的夹子
+        # 条目一律落在这块板自己的夹子里：
+        #   以前堆在 board 根上的 → 原样搬进来；夹子外的（当初「复制」/「添加」只记了路径）
+        #   → 在夹子里补一个指向它的快捷方式，路径换成那个快捷方式，原件一律不动。
+        panel_head = _norm(target) + os.sep
+        others = []
         for it in win.get("items") or []:
             p = str(it.get("path") or "")
-            if not p or _is_shell(p):
+            if not p or _is_shell(p) or not os.path.exists(p):
                 continue
-            if os.path.dirname(_norm(p)) == _norm(root) and os.path.exists(p):
-                newp = _move_into(p, target)
+            key = _norm(p)
+            if key.startswith(panel_head):
+                continue                     # 已经在这块板的夹子里了
+            if os.path.dirname(key) == _norm(root):
+                newp = _move_into(p, target)  # 老布局：真件搬进来
                 if newp != p:
+                    _rekey_moved(p, newp)
                     it["path"] = newp
+                    changed = True
+                continue
+            if _in_other_panel(p, cfg):
+                continue                     # 别的板的夹子里的东西，别抢
+            others.append(it)
+        if others:
+            from desk_dnd import make_shortcuts
+
+            got = make_shortcuts([str(it.get("path") or "") for it in others], target)
+            for it, lnk in zip(others, got):
+                if lnk and os.path.normcase(lnk) != os.path.normcase(str(it.get("path") or "")):
+                    it["path"] = lnk
                     changed = True
         if win.get("board_folder") != desired:
             win["board_folder"] = desired
@@ -1205,14 +1235,20 @@ class DesktopWindow(QWidget):
     def stage_paths(self, paths, mode: str = "copy") -> list[str]:
         """移动就把原件真的搬进这块板自己的 board 夹子（board\\<面板名>）；复制只记路径，原件不动。"""
         paths = [str(p) for p in (paths or [])]
-        if mode != "move":
-            return paths
         folder = panel_board_dir(self.cfg, int(getattr(self, "index", 0)),
                                  getattr(self, "root_cfg", None))
         try:
             os.makedirs(folder, exist_ok=True)
         except Exception:
             return paths
+        if mode != "move":
+            # 「复制」= 原件不动，在夹子里放个指向它的快捷方式；面板上有几格，夹子里就有几件
+            from desk_dnd import make_shortcuts
+
+            todo = [p for p in paths if os.path.exists(p) and not _is_shell(p)]
+            got = make_shortcuts(todo, folder)
+            mapping = dict(zip(todo, got))
+            return [mapping.get(p) or p for p in paths]
         from desk_dnd import note_moved
 
         used = board_in_use(getattr(self, "root_cfg", None))
@@ -1524,12 +1560,13 @@ class DesktopWindow(QWidget):
             self.rename_item(cell, text)
 
     def _pick(self, folder: bool):
+        """「添加文件/文件夹」也是复制语义：夹子里放快捷方式，格子指着它，原件不动。"""
         if folder:
             path = QFileDialog.getExistingDirectory(self, "挑一个文件夹加到这块板上")
-            self.add_paths([path] if path else [])
+            self.add_paths(self.stage_paths([path], "copy") if path else [])
             return
         files, _ = QFileDialog.getOpenFileNames(self, "挑要加到这块板上的文件")
-        self.add_paths(files)
+        self.add_paths(self.stage_paths(files, "copy"))
 
     def _toggle_title(self):
         self.cfg["title_bar"] = not bool(self.cfg.get("title_bar", True))

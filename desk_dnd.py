@@ -569,55 +569,65 @@ def restore_many(paths) -> list[str]:
     return out
 
 
-def make_shortcut(target: str, home: str = ""):
-    """给程序或文件夹建一个 .lnk（WScript.Shell，不引第三方库）。
+def make_shortcuts(targets, home: str = "") -> list:
+    """一次 PowerShell 建一批 .lnk，返回每个目标对应的快捷方式路径（建不出来的给 None）。
 
-    home: 快捷方式放哪个目录。不传就用主面板那个 shortcuts；副本面板传自己的
-    shortcuts\\副本N，各面板的快捷方式就不搅在一起了。
+    指向同一个东西的老快捷方式直接复用；同名但指向别处的老文件顶掉，别越堆越多 (2)(3)。
     """
-    if os.name != "nt":
-        return None
+    targets = [str(t or "") for t in (targets or [])]
+    out: list = [None] * len(targets)
+    if os.name != "nt" or not targets:
+        return out
     folder = str(home or "").strip() or shortcut_dir()
     if not folder:
-        return None
+        return out
     try:
         os.makedirs(folder, exist_ok=True)
     except Exception:
         pass
-    # 已经有指向同一个东西的快捷方式，直接复用（不然拖两次就变成「脚本 (2)」）
-    want = os.path.normcase(os.path.normpath(str(target)))
-    for old, tgt in lnk_targets(folder):
-        try:
-            if tgt and os.path.normcase(os.path.normpath(tgt)) == want:
-                return old
-        except Exception:
-            continue
-    stem = os.path.splitext(os.path.basename(str(target).rstrip("\\/")))[0] or "快捷方式"
-    lnk = os.path.join(folder, "%s.lnk" % stem)
-    if os.path.exists(lnk):
-        # 这个目录是我们自己的：同名但指向别处的老文件直接顶掉，别越堆越多 (2)(3)
-        try:
-            os.remove(lnk)
-        except Exception:
-            lnk = free_name(folder, stem)
-    workdir = target if os.path.isdir(target) else os.path.dirname(target)
+    have: dict = {}
+    try:
+        for old, tgt in lnk_targets(folder):
+            if tgt:
+                have.setdefault(os.path.normcase(os.path.normpath(tgt)), old)
+    except Exception:
+        pass
     quote = lambda s: str(s).replace("'", "''")  # noqa: E731
-    script = (
-        "$ErrorActionPreference='Stop'\n"
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s')\n"
-        "$s.TargetPath='%s'\n"
-        "$s.WorkingDirectory='%s'\n"
-        "$s.IconLocation='%s,0'\n"
-        "$s.Save()\n"
-    ) % (quote(lnk), quote(target), quote(workdir), quote(target))
-    tmp = os.path.join(tempfile.gettempdir(), "jieyili_lnk_%d.ps1" % os.getpid())
+    lines = ["$ErrorActionPreference='Stop'", "$w=New-Object -ComObject WScript.Shell"]
+    made = 0
+    for index, target in enumerate(targets):
+        if not target:
+            continue
+        want = os.path.normcase(os.path.normpath(target))
+        if want in have:
+            out[index] = have[want]
+            continue
+        stem = os.path.splitext(os.path.basename(target.rstrip("\\/")))[0] or "快捷方式"
+        lnk = os.path.join(folder, "%s.lnk" % stem)
+        if os.path.exists(lnk):
+            try:
+                os.remove(lnk)
+            except Exception:
+                lnk = free_name(folder, stem)
+        workdir = target if os.path.isdir(target) else os.path.dirname(target)
+        lines.append(
+            "$s=$w.CreateShortcut('%s'); $s.TargetPath='%s'; "
+            "$s.WorkingDirectory='%s'; $s.IconLocation='%s,0'; $s.Save()"
+            % (quote(lnk), quote(target), quote(workdir), quote(target))
+        )
+        have[want] = lnk
+        out[index] = lnk
+        made += 1
+    if not made:
+        return out
+    tmp = os.path.join(tempfile.gettempdir(), "jieyili_lnks_%d.ps1" % os.getpid())
     try:
         with open(tmp, "w", encoding="utf-8-sig") as fh:
-            fh.write(script)
+            fh.write("\n".join(lines) + "\n")
         subprocess.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tmp],
             capture_output=True,
-            timeout=25,
+            timeout=40,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except Exception as exc:  # noqa: BLE001
@@ -627,7 +637,19 @@ def make_shortcut(target: str, home: str = ""):
             os.remove(tmp)
         except OSError:
             pass
-    return lnk if os.path.exists(lnk) else None
+    return [path if path and os.path.exists(path) else None for path in out]
+
+
+def make_shortcut(target: str, home: str = ""):
+    """给程序或文件夹建一个 .lnk（WScript.Shell，不引第三方库）。
+
+    home: 快捷方式放哪个目录。不传就用主面板那个 shortcuts；副本面板传自己的
+    shortcuts\\副本N，各面板的快捷方式就不搅在一起了。
+    """
+    if os.name != "nt":
+        return None
+    got = make_shortcuts([target], home)
+    return got[0] if got else None
 
 
 # ---------------------------------------------------------------- 拖入处理
