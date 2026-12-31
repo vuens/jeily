@@ -1,12 +1,16 @@
-# 打包与运行产物
-build/
-dist/
-release/
+# 构建与运行产物
+/target/
+/gen/schemas/
+/py/build/
+/py/dist/
+/py/release/
+/py/__pycache__/
 __pycache__/
 *.pyc
 
 # 运行期数据：配置、自动建出来的快捷方式、崩溃日志、来路记录
 deskbook.dat
+deskbook.dat.bak
 deskbook.lock
 deskbook.json
 shortcuts/

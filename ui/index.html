@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>捷易理</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div id="boardRoot" class="hidden">
+  <div id="boardCard">
+    <div id="boardHead">
+      <span id="boardTitle">桌面窗口</span>
+      <button id="boardGear" title="打开这个窗口的设置">⚙</button>
+    </div>
+    <div id="boardGrid"></div>
+    <div id="boardEmpty">把快捷方式、文件、文件夹拖进来</div>
+  </div>
+</div>
+
+<div id="root">
+  <div id="card">
+    <header id="head">
+      <nav id="tabs"></nav>
+      <button class="ico gear" id="btnGear" title="外观：暗色 / 亮色 / 透明度">⚙</button>
+      <button class="ico close" id="btnClose" title="收起">✕</button>
+    </header>
+
+    <main id="pageArea">
+      <div id="grid"></div>
+      <div id="pageHint">这一页还是空的<br />右键 →「添加文件…」把要的加进来</div>
+    </main>
+
+    <div id="dots"></div>
+
+    <div id="dockArea">
+      <div id="dockBg"><div id="dock"></div></div>
+      <div id="dockHint">把常用的拖到这一排，它就固定在这儿了</div>
+    </div>
+  </div>
+
+  <div id="toasts"></div>
+  <div id="menu" class="hidden"></div>
+  <div id="menu2" class="hidden"></div>
+
+  <!-- 齿轮点开的外观浮层（照 deskbook._settings_menu_widget：皮肤 / 透明度 / 格子 / 图标 / 列距 / 行距 / 底排） -->
+  <div id="gearMenu" class="hidden">
+    <div class="gmRow">
+      <span class="gmLbl">皮肤</span>
+      <button class="gmSkin" data-skin="dark">暗色</button>
+      <button class="gmSkin" data-skin="light">亮色</button>
+      <span class="gmFill"></span>
+      <button class="gmCfg" id="gmCfg" title="程序配置：显示/隐藏快捷键、在任务栏上显示的位置">程序配置</button>
+    </div>
+    <div class="gmRow">
+      <span class="gmLbl">透明度</span>
+      <button class="gmStep" data-step="-1" data-for="gmOpacity">−</button>
+      <input type="range" id="gmOpacity" min="0" max="100" step="1" />
+      <button class="gmStep" data-step="1" data-for="gmOpacity">＋</button>
+      <span class="gmVal" id="gmOpacityVal">94%</span>
+    </div>
+    <div class="gmRow">
+      <span class="gmLbl">格子</span>
+      <input type="number" class="gmNum" id="gmCols" /> <span class="gmUnit">列</span>
+      <input type="number" class="gmNum" id="gmRows" /> <span class="gmUnit">行</span>
+    </div>
+    <div class="gmRow">
+      <span class="gmLbl">图标</span>
+      <button class="gmStep" data-step="-1" data-for="gmIcon">−</button>
+      <input type="range" id="gmIcon" min="20" max="80" step="1" />
+      <button class="gmStep" data-step="1" data-for="gmIcon">＋</button>
+      <span class="gmVal" id="gmIconVal">31 px</span>
+    </div>
+    <label class="gmCheck"><input type="checkbox" id="gmNoArrow" />隐藏快捷方式小箭头（只影响面板）</label>
+    <div class="gmRow">
+      <span class="gmLbl">列距</span>
+      <button class="gmStep" data-step="-1" data-for="gmGapX">−</button>
+      <input type="range" id="gmGapX" min="0" max="30" step="1" />
+      <button class="gmStep" data-step="1" data-for="gmGapX">＋</button>
+      <span class="gmVal" id="gmGapXVal">6 px</span>
+    </div>
+    <div class="gmRow">
+      <span class="gmLbl">行距</span>
+      <button class="gmStep" data-step="-1" data-for="gmGapY">−</button>
+      <input type="range" id="gmGapY" min="0" max="30" step="1" />
+      <button class="gmStep" data-step="1" data-for="gmGapY">＋</button>
+      <span class="gmVal" id="gmGapYVal">6 px</span>
+    </div>
+    <div class="gmRow">
+      <span class="gmLbl">底排图标</span>
+      <button class="gmStep" data-step="-1" data-for="gmDockIcon">−</button>
+      <input type="range" id="gmDockIcon" min="20" max="80" step="1" />
+      <button class="gmStep" data-step="1" data-for="gmDockIcon">＋</button>
+      <span class="gmVal" id="gmDockIconVal">31 px</span>
+    </div>
+    <div class="gmRow">
+      <span class="gmLbl">底排间距</span>
+      <button class="gmStep" data-step="-1" data-for="gmDockGap">−</button>
+      <input type="range" id="gmDockGap" min="0" max="60" step="1" />
+      <button class="gmStep" data-step="1" data-for="gmDockGap">＋</button>
+      <span class="gmVal" id="gmDockGapVal">6 px</span>
+    </div>
+  </div>
+
+  <div id="modal" class="hidden">
+    <div class="modalCard">
+      <div class="modalTitle" id="modalTitle">怎么放进去？</div>
+      <div class="modalText" id="modalText"></div>
+      <div class="modalBtns" id="modalBtns"></div>
+    </div>
+  </div>
+
+  <div id="sheet" class="hidden">
+    <div class="sheetCard">
+      <div class="cfgTitleRow">
+        <span class="cfgTitle">捷易理 · 配置</span>
+        <span class="cfgVer" id="sheetVer"></span>
+        <span class="cfgFill"></span>
+        <button class="cfgHelp" id="sheetHelp" title="功能介绍与使用说明（F1）">?</button>
+        <button class="cfgHelp cfgX" id="sheetClose" title="关掉（Esc）">✕</button>
+      </div>
+      <div class="cfgTabs" id="cfgTabs"></div>
+      <div class="cfgBody" id="sheetBody"></div>
+      <div class="cfgFoot">
+        <span class="cfgFill"></span>
+        <button class="cfgBtn" id="cfgCancel">取消</button>
+        <button class="cfgBtn primary" id="cfgOk">确定</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

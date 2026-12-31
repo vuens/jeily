@@ -1,0 +1,1137 @@
+/* 捷易理 RS 的皮肤：数值全部照 PyQt 版 DESK_SKINS / _qss() / DeskCard.paintEvent 抄，
+   暗色亮色两套都走 CSS 变量，跟配置里的 skin 走。 */
+:root {
+  /* 渐变三档（RGB 由 JS 按皮肤注入，alpha = 透明度） */
+  --c1: 36, 40, 48;
+  --c2: 26, 30, 37;
+  --c3: 20, 23, 29;
+  --op: 0.94;
+  --title: #E9EDF3;
+  --text: #DCE2EC;
+  --hint: #A6B2C2;
+  --hover: rgba(255, 255, 255, 0.10);
+  --sel: rgba(255, 255, 255, 0.15);
+  --selborder: rgba(110, 170, 250, 0.84);
+  --dockBg: rgba(255, 255, 255, 0.055);
+  --dot: rgba(255, 255, 255, 0.275);
+  --dotOn: #FFFFFF;
+  --borderCol: rgba(255, 255, 255, 0.15);
+  --gloss: rgba(255, 255, 255, 0.10);
+  --shadow: rgba(0, 0, 0, 0.61);
+  --menuBg: #232730;
+  --menuFg: #E6E9EF;
+  --menuBorder: #3A4049;
+  --accent: #3B82F6;
+  --editBg: #2B313B;
+  /* 配置面板里 card / rail 的淡叠加色（照 prefs.py _qss 算出来的两套） */
+  --cardTint: rgba(255, 255, 255, 0.045);
+  --railTint: rgba(255, 255, 255, 0.06);
+  /* 版面（由 JS 按配置覆盖） */
+  --cellW: 75px;
+  --cellH: 77px;
+  --icon: 31px;
+  --gapX: 6px;
+  --gapY: 6px;
+  --dockCell: 37px;
+  --dockGap: 6px;
+  --dockIcon: 31px;
+}
+
+html[data-skin="light"] {
+  --c1: 255, 255, 255;
+  --c2: 248, 250, 253;
+  --c3: 240, 244, 250;
+  --title: #1D2733;
+  --text: #28323D;
+  --hint: #39424F;
+  --hover: rgba(16, 24, 40, 0.063);
+  --sel: rgba(16, 24, 40, 0.094);
+  --selborder: rgba(59, 130, 246, 0.86);
+  --dockBg: rgba(16, 24, 40, 0.047);
+  --dot: rgba(16, 24, 40, 0.235);
+  --dotOn: #111827;
+  --borderCol: rgba(16, 24, 40, 0.16);
+  --gloss: rgba(255, 255, 255, 0.10);
+  --shadow: rgba(15, 23, 42, 0.31);
+  --menuBg: #FFFFFF;
+  --menuFg: #1D2733;
+  --menuBorder: #D8DFE9;
+  --accent: #2F6FEB;
+  --editBg: #FFFFFF;
+  --cardTint: rgba(16, 24, 40, 0.035);
+  --railTint: rgba(16, 24, 40, 0.05);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  font-size: 12px;
+  color: var(--text);
+  user-select: none;
+  cursor: default;
+}
+
+#root { height: 100%; padding: 12px; }
+
+/* 卡片：12px 外圈留白，圆角 18，1px 边框，阴影 blur 34 / 下移 6。
+   边框用 inset 阴影画：Qt 那边 QFrame 的 1px 线不占内容区，用 border 会让里面每一样
+   都往右下偏 1px（量下来 #head 是 26,20，加 border 就成 27,21）。 */
+#card {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 14px 12px;
+  border-radius: 18px;
+  border: 0;
+  background:
+    linear-gradient(180deg, var(--gloss) 0%, rgba(255, 255, 255, 0) 30%),
+    linear-gradient(180deg,
+      rgba(var(--c1), var(--op)) 0%,
+      rgba(var(--c2), var(--op)) 55%,
+      rgba(var(--c3), var(--op)) 100%);
+  box-shadow: inset 0 0 0 1px var(--borderCol), 0 6px 34px var(--shadow);
+  overflow: hidden;
+}
+
+/* 顶栏：高 26，左边分页 tab，右边 ⚙(24) ✕(22) */
+#head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  flex: 0 0 auto;
+}
+
+#tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tab {
+  height: 26px;
+  /* 照 PyQt 版：QSS 是 padding 0 2px，宽度由 setFixedWidth 定死（JS 按文字宽+26 / 最小 46 算）。
+     所以这里不 flex 伸缩、不加左右大内边距，宽度只认 el.style.width。 */
+  min-width: 46px;
+  padding: 0 2px;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--hint);
+  font-size: 12px;
+  font-family: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.tab:hover { background: rgba(127, 127, 127, 0.16); color: var(--title); }
+.tab.on {
+  background: rgba(127, 127, 127, 0.30);
+  color: var(--title);
+  font-weight: 700;
+}
+.tab.add { color: var(--hint); font-size: 14px; padding: 0 10px; }
+
+.ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* tab 变宽以后这两个按钮不能被 flex 挤成 0 宽，否则齿轮/收起就"消失"了 */
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--hint);
+  cursor: pointer;
+  padding: 0;
+  font-family: inherit;
+}
+.ico.gear { width: 24px; height: 24px; font-size: 14px; }
+.ico.gear:hover { background: rgba(127, 127, 127, 0.18); color: var(--title); }
+.ico.close { width: 22px; height: 22px; font-size: 12px; }
+.ico.close:hover { background: #E5484D; color: #FFFFFF; }
+
+/* 页面：格子群固定尺寸，居中 */
+#pageArea {
+  position: relative;
+  flex: 0 0 auto;
+  align-self: center;
+  width: calc(var(--cellW) * var(--cols) + var(--gapX) * (var(--cols) - 1));
+  height: calc(var(--cellH) * var(--rows) + var(--gapY) * (var(--rows) - 1));
+  overflow: hidden;
+}
+
+#grid {
+  display: grid;
+  grid-template-columns: repeat(var(--cols), var(--cellW));
+  grid-auto-rows: var(--cellH);
+  gap: var(--gapY) var(--gapX);
+  width: 100%;
+  height: 100%;
+}
+
+/* 一格：外缩 3px 画悬停/选中底，图标压在 12px 处，名字 10px 两行居中 */
+.cell {
+  position: relative;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.cell::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 12px;
+  pointer-events: none;
+}
+.cell:hover::before { background: var(--hover); }
+.cell.sel::before {
+  background: var(--sel);
+  box-shadow: inset 0 0 0 1.4px var(--selborder);
+}
+.cell .pic {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  width: var(--icon);
+  height: var(--icon);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.cell .pic img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.cell .todo {
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+  background: rgba(140, 150, 165, 0.745);
+}
+.cell .label {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  top: calc(12px + var(--icon) + 4px);
+  bottom: 3px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+  font-size: var(--labelPx, 10px);
+  line-height: var(--labelLine, 13px);
+  text-align: center;
+  overflow: hidden;
+  pointer-events: none;
+}
+.cell .label i {
+  font-style: normal;
+  display: block;
+  max-width: 100%;
+  white-space: pre;
+  overflow: hidden;
+}
+.cell.missing .label { color: #E06C6C; text-decoration: line-through; }
+
+/* 页码点：PyQt 版固定 `dots.setVisible(False)`（分页顶上已经用 tab 表示），这里同样不显示、不占位 */
+#dots {
+  flex: 0 0 auto;
+  height: 0;
+  display: none;
+}
+#dots i {
+  width: 16px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+#dots i::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dot);
+}
+#dots i.on::after {
+  width: 14px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--dotOn);
+}
+
+/* 底排：格子 = 图标 + 6；底 = 格子群 + 每边 5，圆角 10，高 47 */
+#dockArea {
+  position: relative;
+  flex: 0 0 auto;
+  align-self: center;
+  height: calc(var(--dockCell) + 10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#dockBg {
+  display: flex;
+  align-items: center;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--dockBg);
+}
+#dock {
+  display: flex;
+  align-items: center;
+  gap: var(--dockGap);
+}
+#dock .cell {
+  width: var(--dockCell);
+  height: var(--dockCell);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#dock .cell::before { display: none; }
+#dock .cell .pic {
+  position: static;
+  transform: none;
+  width: var(--dockIcon);
+  height: var(--dockIcon);
+}
+#dock .cell .label { display: none; }
+
+/* 提示字：11px，带一圈反色描边（亮色描白，暗色描黑） */
+#pageHint, #dockHint {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--hint);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow:
+    -1px 0 0 var(--halo), 1px 0 0 var(--halo),
+    0 -1px 0 var(--halo), 0 1px 0 var(--halo);
+}
+#pageHint { top: 50%; margin-top: -16px; }
+#dockHint { bottom: 50%; margin-bottom: -8px; }
+
+/* ---------------- 右键菜单 */
+#menu, #menu2 {
+  position: fixed;
+  z-index: 90;
+  min-width: 168px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--menuBg);
+  border: 1px solid var(--menuBorder);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
+  color: var(--menuFg);
+  font-size: 12px;
+}
+#menu .mi, #menu2 .mi {
+  padding: 7px 16px;
+  border-radius: 7px;
+  white-space: nowrap;
+  font-size: 12px;
+  cursor: pointer;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+#menu .mi:hover, #menu2 .mi:hover { background: var(--accent); color: #fff; }
+#menu .sep, #menu2 .sep { height: 1px; margin: 4px 8px; background: var(--menuBorder); }
+#menu .mi.danger:hover, #menu2 .mi.danger:hover { background: #D9534F; }
+
+/* ---------------- 提示卡片（页面内那条） */
+#toasts {
+  position: fixed;
+  right: 14px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  z-index: 120;
+  pointer-events: none;
+}
+.toast {
+  max-width: 320px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--menuBg);
+  border: 1px solid var(--menuBorder);
+  color: var(--menuFg);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.32);
+  font-size: 12px;
+  animation: fly 0.18s ease-out;
+}
+.toast .k { color: var(--accent); font-weight: 600; margin-right: 4px; }
+.toast.warn .k { color: #E0A33C; }
+@keyframes fly { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---------------- 弹窗 */
+#modal, #sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.22);
+}
+.modalCard, .sheetCard {
+  min-width: 300px;
+  max-width: 420px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--menuBg);
+  border: 1px solid var(--menuBorder);
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.40);
+  color: var(--menuFg);
+}
+.modalTitle { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.modalText { font-size: 12px; color: var(--hint); line-height: 1.5; margin-bottom: 12px; }
+.modalBtns { display: flex; gap: 8px; justify-content: flex-end; }
+.btn {
+  padding: 6px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--menuBorder);
+  background: transparent;
+  color: var(--menuFg);
+  font-size: 12px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.btn:hover { background: var(--hover); }
+.btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
+.btn.primary:hover { filter: brightness(1.08); }
+
+/* ---------------- 齿轮的外观浮层（照 deskbook._settings_menu_widget 的排法）
+   padding 10/8/10/10、行距 10、标签 12px hint、控件高 24、滑块 150 宽 */
+#gearMenu {
+  position: fixed;
+  z-index: 150;
+  min-width: 300px;
+  padding: 8px 10px 10px 10px;
+  border-radius: 10px;
+  background: var(--menuBg);
+  border: 1px solid var(--menuBorder);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.40);
+  color: var(--menuFg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.gmRow { display: flex; align-items: center; gap: 8px; }
+.gmLbl { width: 56px; flex: 0 0 56px; font-size: 12px; color: var(--hint); }
+.gmFill { flex: 1 1 auto; }
+.gmSkip { width: 56px; flex: 0 0 56px; }
+
+.gmSkin {
+  height: 24px; padding: 0 10px; border-radius: 7px;
+  border: 1px solid var(--borderCol); background: transparent;
+  color: var(--text); font-size: 12px; font-family: inherit; cursor: default;
+}
+.gmSkin.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+.gmCfg {
+  height: 24px; padding: 0 8px; border-radius: 7px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--hint); font-size: 12px; font-family: inherit; cursor: default;
+}
+.gmCfg:hover { color: var(--text); border-color: var(--borderCol); }
+.gmCfg:active { background: rgba(127, 127, 127, 0.22); }
+
+.gmStep {
+  width: 22px; height: 22px; padding: 0; flex: 0 0 22px;
+  border-radius: 6px; border: 1px solid var(--borderCol);
+  background: transparent; color: var(--text);
+  font-size: 12px; line-height: 1; font-family: inherit; cursor: default;
+}
+.gmStep:hover { background: rgba(127, 127, 127, 0.16); }
+
+#gearMenu input[type="range"] { width: 150px; flex: 0 0 150px; accent-color: var(--accent); }
+.gmVal { width: 48px; flex: 0 0 48px; text-align: left; font-size: 12px; color: var(--text); }
+
+.gmNum {
+  height: 24px; width: 96px; padding: 0 2px;
+  border-radius: 7px; border: 1px solid var(--borderCol);
+  background: transparent; color: var(--text);
+  font-size: 12px; font-family: inherit; text-align: center;
+}
+.gmUnit { font-size: 12px; color: var(--hint); }
+/* 透明度那行原版读数只有 38 宽（「25%」比「31 px」短） */
+#gmOpacityVal { width: 38px; flex: 0 0 38px; }
+
+.gmCheck { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); }
+.gmCheck input { width: 14px; height: 14px; accent-color: var(--accent); }
+
+/* 外观浮层的独立小窗（?gear=1）：整窗就这一块，背景透明只看卡片。
+   宽度照原版量出来的 350（内容 330 + 两侧 10），高度交给前端 gmFit 按内容报 */
+body.gear-mode {
+  background: transparent !important;
+  padding: 0;
+  overflow: hidden;
+}
+body.gear-mode #root,
+body.gear-mode #boardRoot,
+body.gear-mode #toasts,
+body.gear-mode #menu, body.gear-mode #menu2,
+body.gear-mode #modal,
+body.gear-mode #sheet { display: none !important; }
+body.gear-mode #gearMenu {
+  position: static;
+  width: 350px;
+  min-width: 0;
+  height: auto;
+  border-radius: 10px;
+  /* 底子跟面板那套玻璃一模一样（同一组渐变三档 + 面板边框色 + 面板自己的透明度），
+     面板是 94% 它就是 94%，面板拉透它一起透 —— 用户说的「风格不随面板改变」就是这条。
+     注意别在这里写 max(var(--op), …)：带函数的那种写法会把整条 background 声明变成无效。 */
+  background: linear-gradient(
+    160deg,
+    rgba(var(--c1), var(--op)) 0%,
+    rgba(var(--c2), var(--op)) 58%,
+    rgba(var(--c3), var(--op)) 100%
+  );
+  border: 1px solid var(--borderCol);
+  color: var(--text);
+  box-shadow: 0 12px 30px var(--shadow);
+}
+
+/* ---------------- 配置面板（数值照 prefs.py 的 _qss()，布局照它的四段：
+   标题行 / 上方 tab 行 / 内容 / 底部取消·确定） */
+#sheet { z-index: 160; background: rgba(0, 0, 0, 0.55); }
+/* 卡片：900×1002（原版 dialog 的客户区），圆角 12。
+   1px 边框用 inset 阴影画 —— QDialog 的 1px 线不占内容区，用 border 会让里面每一样
+   都往右下偏 1px（量下来 title 该在 22 变 23、body 该在 26 变 27）。
+   段与段之间不用 gap，按原版 prefs.py 的 layout spacing 精确给 margin：
+   标题行底 48 → tab 行顶 69（21）；tab 行底 99 → 内容顶 110（11）。 */
+.sheetCard {
+  width: 900px;
+  max-width: 94vw;
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 22px 26px 20px;
+  border-radius: 12px;
+  background: var(--menuBg);
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--menuBorder), 0 20px 44px rgba(0, 0, 0, 0.40);
+  color: var(--menuFg);
+}
+
+.cfgTitleRow { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 21px; }
+.cfgTitle { font-size: 17px; font-weight: 600; color: var(--title); }
+.cfgVer { font-size: 12px; color: var(--hint); padding-top: 4px; }
+.cfgFill { flex: 1 1 auto; }
+.cfgHelp {
+  width: 26px; height: 26px; padding: 0; line-height: 1;
+  border-radius: 13px; border: 1px solid var(--menuBorder);
+  background: transparent; color: var(--hint);
+  font-size: 13px; font-weight: 600; cursor: default; font-family: inherit;
+}
+.cfgHelp:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* 上方一排 tab：chip 从最左排，＋ 顶到最右（照 prefs.py：addStretch 把 add_win_btn 顶到最右） */
+.cfgTabs { display: flex; align-items: center; gap: 6px; margin-bottom: 11px; }
+.cfgTabs .cfgAdd { margin-left: auto; }
+.cfgTab {
+  height: 30px; padding: 0 16px; border-radius: 15px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--hint); font-size: 13px; font-family: inherit;
+  cursor: default; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cfgTab:hover { background: var(--cardTint); color: var(--menuFg); }
+.cfgTab.on {
+  background: var(--cardTint); border-color: var(--menuBorder);
+  color: var(--menuFg); font-weight: 600;
+}
+.cfgAdd {
+  height: 30px; padding: 0 14px; border-radius: 15px;
+  border: 1px solid var(--menuBorder); background: transparent;
+  color: var(--hint); font-size: 13px; font-family: inherit; cursor: default;
+}
+.cfgAdd:hover { background: var(--cardTint); color: var(--menuFg); }
+.cfgAdd:disabled { color: var(--hint); border-color: transparent; }
+
+.cfgBody { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.cfgBody::-webkit-scrollbar { width: 10px; height: 10px; }
+.cfgBody::-webkit-scrollbar-track { background: transparent; }
+.cfgBody::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16); border-radius: 5px;
+}
+body.light .cfgBody::-webkit-scrollbar-thumb { background: rgba(16, 24, 40, 0.18); }
+.cfgBody::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.26); }
+
+/* 内容区：左边 rail（任务栏按钮那页） + 右边两列设置。
+   rail 撑满整块内容区（原版 _stack 高 824、rail 也 824），底下那两颗按钮靠弹性空间贴底 */
+.cfgPins { display: flex; gap: 16px; align-items: stretch; height: 100%; }
+.cfgRail {
+  width: 206px; flex: 0 0 206px;
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 12px; border-radius: 12px;
+  background: var(--railTint); border: 1px solid var(--menuBorder);
+}
+.cfgRailHead {
+  font-size: 11px; font-weight: 600; letter-spacing: 1px;
+  color: var(--hint); padding: 2px 2px 0 2px;
+}
+.cfgRailTab {
+  height: 30px; padding: 0 12px; border-radius: 8px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--menuFg); font-size: 13px; font-family: inherit;
+  text-align: left; cursor: default;
+}
+.cfgRailTab:hover { background: var(--cardTint); }
+.cfgRailTab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.cfgRailTab.off { color: var(--hint); }
+.cfgRailTab.on.off { color: #fff; }
+.cfgRailNote {
+  font-size: 12px; color: var(--hint); line-height: 1.5;
+  padding: 6px 2px 0 2px; white-space: pre-line;
+}
+
+/* 设置页：左边标签 132px，右边控件；说明文字落在右列下一行。
+   行距照 prefs.py 的 QGridLayout：行距 10、字段标签 marginTop 7、说明 marginBottom 8，
+   加起来「上一行控件底 → 下一行控件顶」正好 61（原版实测 111→200）。 */
+.cfgPage { display: flex; flex-direction: column; gap: 0; flex: 1 1 auto; min-width: 0; }
+.cfgPage > *:first-child { margin-top: 0; }
+.cfgRow { display: flex; align-items: flex-start; gap: 14px; margin-top: 7px; }
+.cfgField {
+  width: 132px; flex: 0 0 132px; padding-top: 7px;
+  font-size: 13px; color: var(--menuFg);
+}
+.cfgCtrl { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cfgHint { font-size: 12px; color: var(--hint); line-height: 1.5; margin: 10px 0 8px 146px; }
+
+.cfgInput {
+  height: 30px; width: 320px; max-width: 100%;
+  padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--menuBorder); background: transparent;
+  color: var(--menuFg); font-size: 13px; font-family: inherit;
+}
+.cfgSelect {
+  height: 30px; width: 100%; min-width: 0; flex: 1 1 auto; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--menuBorder); background: var(--menuBg);
+  color: var(--menuFg); font-size: 13px; font-family: inherit;
+}
+/* 注意：下面还有一条全局 input[type=range]{flex:1 1 auto}，跟 input.cfgRange 特异度一样高，
+   靠书写顺序压不住它。这里用 #sheet 把特异度提到更高，滑块才不会被拉满整行。 */
+input.cfgRange { flex: 0 0 194px; width: 194px; max-width: 100%; accent-color: var(--accent); }
+#sheet input.cfgRange { flex: 0 0 194px; width: 194px; }
+.cfgVal { width: 72px; flex: 0 0 72px; text-align: right; font-size: 12px; color: var(--hint); }
+/* 滑块两边的 − / +：原版是两颗小方按钮，按一下走 1 格 */
+.cfgStep {
+  width: 22px; height: 22px; flex: 0 0 22px; padding: 0; line-height: 1;
+  border-radius: 6px; border: 1px solid var(--menuBorder); background: transparent;
+  color: var(--menuFg); font-size: 14px; font-family: inherit; cursor: default;
+}
+.cfgStep:hover { background: var(--menuBorder); }
+.cfgStep:disabled { color: var(--hint); }
+/* 桌面窗口那一页的滑块跟原版一样固定 300 宽 */
+input.cfgRangeWide { flex: 0 0 300px; width: 300px; }
+#sheet input.cfgRangeWide { flex: 0 0 300px; width: 300px; }
+/* 原版 QSlider 的 TicksBelow：滑槽下面三道小刻度（左右微调 = -200 / 0 / +200） */
+.cfgRangeBox { flex: 0 0 auto; display: flex; align-items: center; padding-bottom: 7px; }
+.cfgRangeBox.ticks { position: relative; }
+.cfgRangeBox.ticks::after {
+  content: ''; position: absolute; left: 7px; right: 7px; bottom: 0; height: 4px;
+  background-repeat: no-repeat;
+  background-size: 2px 4px, 2px 4px, 2px 4px;
+  background-position: left bottom, center bottom, right bottom;
+  background-image:
+    linear-gradient(var(--tickColor, rgba(255,255,255,0.34)), var(--tickColor, rgba(255,255,255,0.34))),
+    linear-gradient(var(--tickColor, rgba(255,255,255,0.34)), var(--tickColor, rgba(255,255,255,0.34))),
+    linear-gradient(var(--tickColor, rgba(255,255,255,0.34)), var(--tickColor, rgba(255,255,255,0.34)));
+  pointer-events: none;
+}
+.cfgCheck input[type="checkbox"] {
+  width: 15px; height: 15px; margin: 0 6px 0 0;
+  accent-color: var(--accent); vertical-align: -2px;
+}
+.cfgCheck { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--menuFg); }
+.cfgCheck input { width: 14px; height: 14px; accent-color: var(--accent); }
+.cfgChecks { display: flex; align-items: center; gap: 18px; }
+
+.cfgBtn {
+  height: 30px; padding: 0 14px; border-radius: 8px;
+  border: 1px solid var(--menuBorder); background: transparent;
+  color: var(--menuFg); font-size: 13px; font-family: inherit; cursor: default;
+}
+.cfgBtn:hover { background: var(--menuBorder); }
+.cfgBtn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.cfgBtn.danger { color: #E86A6A; border-color: rgba(232, 106, 106, 0.47); }
+.cfgBtn.danger:hover { background: rgba(232, 106, 106, 0.16); }
+.cfgBtn:disabled { color: var(--hint); }
+.cfgSize { width: 88px; height: 32px; }
+
+/* 「里面的东西」：列表 112 + 按钮行 28 */
+.cfgList {
+  width: 100%; height: 112px; overflow: auto;
+  border: 1px solid var(--menuBorder); border-radius: 8px;
+  background: var(--cardTint); color: var(--menuFg); font-size: 12px;
+}
+.cfgListItem { padding: 3px 8px; border-radius: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cfgListItem:hover { background: var(--hover); }
+.cfgListItem.on { background: var(--accent); color: #fff; }
+.cfgPicks { display: flex; gap: 8px; margin-top: 10px; }
+.cfgPicks .cfgBtn { height: 28px; }
+
+/* 底部：内容区底 → 按钮顶留 18（照 prefs.py：栈底 934、按钮顶 952） */
+.cfgFoot { display: flex; align-items: center; gap: 8px; margin-top: 18px; }
+.cfgFoot .cfgBtn { width: 88px; height: 32px; }
+
+/* 配置面板里弹出的帮助 */
+.cfgHelpCard {
+  width: 640px; max-width: 92vw; max-height: 80vh; overflow: auto;
+  padding: 18px 20px; border-radius: 12px;
+  background: var(--menuBg); border: 1px solid var(--menuBorder);
+  color: var(--menuFg); font-size: 13px; line-height: 1.7; white-space: pre-line;
+}
+
+.row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.row > label { width: 84px; color: var(--hint); flex: 0 0 auto; }
+.row .val { min-width: 34px; text-align: right; color: var(--menuFg); }
+.seg { display: flex; gap: 6px; }
+.seg .s {
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--menuBorder);
+  cursor: pointer;
+  font-size: 12px;
+}
+.seg .s.on { background: var(--accent); border-color: transparent; color: #fff; }
+input[type="range"] { flex: 1 1 auto; accent-color: var(--accent); }
+.hidden { display: none !important; }
+
+/* 配置面板里的分页条（跟主面板的 tab 不是一套） */
+.sheetTabs { display: flex; gap: 6px; border-bottom: 1px solid var(--menuBorder); padding-bottom: 8px; }
+.sheetTabs .t {
+  padding: 4px 10px; border-radius: 7px; font-size: 12px; cursor: default;
+  color: var(--hint); border: 1px solid transparent;
+}
+.sheetTabs .t:hover { background: var(--hover); }
+.sheetTabs .t.on { background: var(--accent); color: #fff; }
+.pane { display: flex; flex-direction: column; gap: 10px; }
+.pane .note { font-size: 11px; color: var(--hint); line-height: 1.5; word-break: break-all; }
+.pane .btn2 {
+  align-self: flex-start; padding: 4px 10px; border-radius: 7px; font-size: 12px;
+  border: 1px solid var(--menuBorder); background: var(--hover); color: var(--text); cursor: default;
+}
+.pane .btn2:hover { border-color: var(--accent); }
+.kv { display: flex; gap: 8px; font-size: 12px; }
+.kv > label { width: 84px; color: var(--hint); flex: 0 0 auto; }
+
+/* ---------------------------------------------------------------- 桌面窗口（板子）
+   数值照 desktwin.py：radius 14、1px 边框、标题栏 30、PAD 12、格子 icon+26 / icon+40、
+   格子 hover 圆角 9、图标 top 4、名字区 (2, icon+8, w-4, 余下)、最多 2 行。 */
+#boardRoot {
+  position: fixed; inset: 0; padding: 0;
+  --bbg: rgba(24, 27, 34, 0.965);
+  --bborder: rgba(255, 255, 255, 0.118);
+  --btitle: #E9EDF3;
+  --btext: #DCE2EC;
+  --bhint: #98A4B4;
+  --bhover: rgba(255, 255, 255, 0.102);
+  --bpress: rgba(255, 255, 255, 0.157);
+  --baccent: #5B9DFF;
+  --bop: 1;
+  --bicon: 44px;
+  --bcellW: 70px;
+  --bcellH: 84px;
+  --bgapX: 8px;
+  --bgapY: 8px;
+  --bcols: 4;
+  --brows: 2;
+  overflow: hidden;
+}
+
+/* 板子窗口：主面板的卡片收起，只留菜单/弹窗/toast 这些公用层 */
+body.board-mode #root { padding: 0; }
+body.board-mode #card { display: none !important; }
+body.board-mode #boardRoot { display: block; }
+
+#boardCard {
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  border: 1px solid var(--bborder);
+  background: var(--bbg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#boardHead {
+  height: 30px;
+  flex: 0 0 30px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 18px 0 14px;
+}
+
+#boardTitle {
+  flex: 1 1 auto;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--btitle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+
+#boardGear {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  line-height: 1;
+  font-size: 13px;
+  color: var(--btitle);
+  border: 1px solid var(--bborder);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.07);
+  cursor: default;
+}
+#boardGear:hover { background: var(--bhover); }
+#boardGear:active { background: var(--bpress); }
+
+#boardGrid {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(var(--bcols), var(--bcellW));
+  grid-auto-rows: var(--bcellH);
+  column-gap: var(--bgapX);
+  row-gap: var(--bgapY);
+  align-content: start;
+  justify-content: start;
+  padding: 2px 12px 12px 12px;
+}
+#boardRoot[data-titlebar="0"] #boardHead { display: none; }
+#boardRoot[data-titlebar="0"] #boardGrid { padding-top: 12px; }
+
+.bcell {
+  position: relative;
+  width: var(--bcellW);
+  height: var(--bcellH);
+  border-radius: 9px;
+  cursor: default;
+  user-select: none;
+}
+.bcell.hover { background: var(--bhover); }
+.bcell.down { background: var(--bpress); }
+.bcell.sel { background: rgba(91, 157, 255, 0.18); box-shadow: inset 0 0 0 2px var(--baccent); }
+
+.bcell > img, .bcell > .bph {
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  width: var(--bicon);
+  height: var(--bicon);
+  transform: translateX(-50%);
+  object-fit: contain;
+  pointer-events: none;
+}
+.bcell > .bph {
+  border: 1px solid var(--bhint);
+  border-radius: 6px;
+  opacity: 0.7;
+}
+
+.bcell > .bname {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  top: calc(4px + var(--bicon) + 4px);
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  overflow: hidden;
+  color: var(--btext);
+  text-align: center;
+  line-height: 1.16;
+  word-break: break-all;
+}
+.bcell > .bname > span { display: block; white-space: pre; }
+
+#boardEmpty {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-40%);
+  text-align: center;
+  font-size: 12px;
+  color: var(--bhint);
+  pointer-events: none;
+}
+
+
+/* 「?」使用说明：一张可滚动的卡片，正文照 helpdoc.py */
+.helpWrap {
+  position: fixed; inset: 0; z-index: 260;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+}
+.helpCard {
+  width: 620px; max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 60px);
+  display: flex; flex-direction: column;
+  background: var(--menuBg); border: 1px solid var(--menuBorder);
+  border-radius: 14px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.4);
+  padding: 18px 20px 14px 20px;
+}
+.helpTitle {
+  font-size: 15px; font-weight: 600; color: var(--menuFg);
+  margin-bottom: 6px;
+}
+.helpBody {
+  flex: 1 1 auto; overflow-y: auto; min-height: 0;
+  padding-right: 10px; padding-bottom: 4px;
+}
+.helpBody::-webkit-scrollbar { width: 8px; }
+.helpBody::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16); border-radius: 4px;
+}
+.helpH { font-size: 15px; font-weight: 600; margin: 16px 0 8px 0; }
+.helpP { margin: 0 0 8px 0; line-height: 1.55; font-size: 13px; color: var(--menuFg); }
+.helpK { font-weight: 600; }
+.helpP code, .helpBody code {
+  font-family: Consolas, monospace; font-size: 12px;
+  background: var(--cardTint); padding: 1px 5px; border-radius: 4px;
+}
+.helpVer { margin: 16px 0 4px 0; font-size: 12px; color: var(--hint); }
+
+/* 说明窗口（label = help）：整窗就是一张卡片，没有遮罩 */
+body.help-mode #root, body.help-mode #boardRoot, body.help-mode #toasts,
+body.help-mode #menu, body.help-mode #menu2, body.help-mode #modal, body.help-mode #sheet,
+body.help-mode #gearMenu { display: none !important; }
+body.help-mode { margin: 0; background: transparent; overflow: hidden; }
+.helpCardFull {
+  width: 100%; height: 100%; max-width: none; max-height: none;
+  border-radius: 10px; padding: 16px 16px 12px 18px;
+  box-sizing: border-box; overflow: hidden;
+}
+/* 说明窗口的「知道了」：固定高度、别被正文挤掉，也别压到滚动条上 */
+.helpCardFull > .cfgBtn {
+  flex: 0 0 auto; height: 32px; margin: 10px auto 0 auto;
+}
+
+/* ------- 拖拽 / 框选 / 页签拖动 / 页签内改名（照 PyQt 版那几个自绘元素） */
+.dragGhost {
+  position: fixed;
+  z-index: 70;
+  pointer-events: none;
+  opacity: 0.72;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  border-radius: 12px;
+}
+.dragGhost .gpic { width: var(--icon); height: var(--icon); margin-top: 12px; }
+.dragGhost .gpic img { width: 100%; height: 100%; object-fit: contain; }
+.dragGhost .glabel {
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--text);
+  text-align: center;
+  overflow: hidden;
+  max-height: 3em;
+}
+.dropMark {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  border-radius: 12px;
+  background: rgba(127, 127, 127, 0.1);
+  border: 1px dashed var(--selborder);
+}
+.band {
+  position: absolute;
+  z-index: 6;
+  pointer-events: none;
+  background: rgba(110, 170, 250, 0.16);
+  border: 1px dashed rgba(110, 170, 250, 0.86);
+}
+.tabMark {
+  position: absolute;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+#tabs { position: relative; }
+.tab .tabEdit {
+  width: 100%;
+  min-width: 40px;
+  height: 20px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--title);
+  font: inherit;
+  text-align: center;
+}
+#menu .mi.sub::after, #menu2 .mi.sub::after { content: "›"; margin-left: auto; opacity: 0.75; }
+#menu .mi.head:hover, #menu2 .mi.head:hover { background: none; color: var(--menuFg); }
+#menu .mi.head, #menu2 .mi.head { opacity: 0.55; cursor: default; }
+
+/* ---------------------------------------------------------------- 拖边改行列时的虚线格子框
+   单独一个小窗，尺寸就是松手后面板会占的那块；里面按真实格子画分流线，
+   顶上压一枚「N 列 × M 行」胶囊（照 DeskGridPreview 的画法）。 */
+body.grid-mode { background: transparent; overflow: hidden; }
+body.grid-mode #gridPreview {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  border: 2px dashed #6eaafa;
+  border-radius: 10px;
+  pointer-events: none;
+}
+#gridPreview .gridLine {
+  position: absolute;
+  opacity: 0.38;
+  border-style: none;
+}
+#gridChip {
+  position: absolute;
+  left: 50%;
+  top: 8px;
+  transform: translateX(-50%);
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: rgba(26, 30, 38, 0.92);
+  border: 1px solid #6eaafa;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+
+/* ---------- 自绘托盘 / 方块右键菜单（照原版 QMenu + menu_qss 的尺寸与配色） ---------- */
+body.traymenu-mode {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+body.traymenu-mode #trayMenu {
+  display: inline-block;
+  width: max-content;
+  background: var(--menuBg);
+  color: var(--menuFg);
+  border: 1px solid var(--menuBorder);
+  border-radius: 10px;
+  padding: 6px;
+  font-size: 12px;
+  line-height: 16px;
+}
+body.traymenu-mode #trayMenu .tmItem {
+  position: relative;
+  padding: 7px 22px;
+  border-radius: 7px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+body.traymenu-mode #trayMenu .tmItem .tmTick {
+  position: absolute;
+  left: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 13px;
+  text-align: center;
+  font-size: 12px;
+  opacity: 0;
+}
+body.traymenu-mode #trayMenu .tmItem.on .tmTick {
+  opacity: 1;
+}
+body.traymenu-mode #trayMenu .tmItem:not(.tmVer):hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+body.traymenu-mode #trayMenu .tmItem.tmVer {
+  opacity: 0.45;
+}
+body.traymenu-mode #trayMenu .tmSep {
+  height: 1px;
+  background: var(--menuBorder);
+  margin: 4px 8px;
+}
+
+/* ---------------- 配置窗（独立窗口 label=cfg，照原版 PrefsDialog）
+   窗口本身是一张透明的容器：里面只放这一张表，表外面必须透出桌面。
+   之前把配置塞在面板窗口里、还给 #sheet 铺了 55% 的黑罩，用户看到的就是「卡片外一圈大黑边」。
+   这里：卡片外的区域全透明；主面板那张卡在配置窗里不画。 */
+body.cfg-mode {
+  background: transparent;
+  padding: 0;
+  overflow: hidden;
+}
+body.cfg-mode #card,
+body.cfg-mode #menu,
+body.cfg-mode #menu2,
+body.cfg-mode #gearMenu {
+  display: none !important;
+}
+body.cfg-mode #root {
+  padding: 0;
+  height: 100%;
+}
+body.cfg-mode #sheet {
+  background: transparent;
+  padding: 12px;
+  box-sizing: border-box;
+}
+/* 卡片宽度就按原版的 900 走（别跟着 vw 缩，否则窗口会一轮轮缩下去）；
+   高度撑满「窗口 − 上下各 12 透明边」＝原版那张 900×1002，内容靠上、按钮贴底。
+   屏幕装不下时内容区自己出滚动条（原版也是夹回可用区域）。 */
+body.cfg-mode .sheetCard {
+  box-sizing: border-box;
+  width: 900px;
+  height: calc(100vh - 24px);
+  max-width: none;
+  max-height: none;
+}
+/* 关闭按钮（原版靠系统标题栏那个 ×，这里是无边框窗口，自己画一个放在 ? 旁边） */
+body:not(.cfg-mode) .cfgX { display: none; }
+.cfgX {
+  margin-left: 4px;
+  font-size: 12px;
+}
+.cfgX:hover {
+  background: #E5484D;
+  border-color: #E5484D;
+  color: #fff;
+}
