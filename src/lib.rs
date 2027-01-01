@@ -421,6 +421,27 @@ impl Book {
             if !self.data.get("item_pages").map(Value::is_object).unwrap_or(false) {
                 self.data["item_pages"] = json!({});
             }
+            // 有两类键不归 Book 管：任务栏按钮（`pin_set` / `pins_restore` / 副本增删）
+            // 和桌面窗口清单（`board::with_config`），它们都是直接读盘-改-写盘，内存里这份
+            // Book 还是老快照。写盘前先把磁盘上的值搬回来，免得「改完任务栏位置 / 加一块桌面窗口
+            // → 面板随手存一次位置 → 又被盖回旧值」。
+            let disk = cfgmod::load_config(&self.dir);
+            for key in [
+                "pins",
+                "taskbar",
+                "taskbar_place",
+                "pin_size",
+                "pin_offset",
+                "pin_icon",
+                "pin_icon_dir",
+                "hotkey",
+                "windows",
+                "board_folder",
+            ] {
+                if let Some(v) = disk.get(key) {
+                    self.data[key] = v.clone();
+                }
+            }
             cfgmod::save_config(&self.dir, &self.data);
         } else {
             cfgmod::save_panel(&self.dir, self.panel, &self.data);

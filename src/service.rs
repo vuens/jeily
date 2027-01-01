@@ -40,8 +40,8 @@ pub const SERVICE_NAME: &str = "JeilyService";
 pub const SERVICE_DISPLAY: &str = "捷易理 桌面面板守护";
 pub const SERVICE_DESC: &str = "捷易理：开机或在当前用户会话被结束后自动拉起桌面面板，轮询 5 秒";
 const POLL_SECONDS: u64 = 5;
-/// 服务要拉起的窗口程序。RS 版自己的进程名，装服务时按当前 exe 定。
-const GUI_EXE: &str = "JeilyRS.exe";
+/// 服务要拉起的窗口程序名（正式版就是 `Jeily.exe`，装服务时按当前 exe 定）。
+const GUI_EXE: &str = "Jeily.exe";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()

@@ -2191,8 +2191,8 @@ fn setup_hotkey(app: AppHandle) {
 // ---------------------------------------------------------------- 开机自启 / 单实例 / 右键菜单参数
 
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-/// 以前用注册表 Run 自启，现在改成服务；这两个名字启动时都要清掉，否则会双开
-const RUN_NAMES: [&str; 2] = ["JeilyRS", "JieYiLi"];
+/// 以前用注册表 Run 自启，现在改成服务；这几个名字启动时都要清掉，否则会双开
+const RUN_NAMES: [&str; 3] = ["Jeily", "JeilyRS", "JieYiLi"];
 
 /// 自启＝JeilyService 服务装着没有（跟原版 autostart_enabled 一致）
 fn autostart_enabled() -> bool {
@@ -2332,7 +2332,7 @@ fn launched_by_service() -> bool {
 
 /// 已经有一份在托盘里时，再双击一次 exe 的「叫面板出来」信号（跟原版递 show 一样）。
 /// 用命名事件而不是发消息，因为发消息要自己定义 WM_APP 和窗口过程，事件一行就够。
-const NUDGE_NAME: &str = "Local\\JeilyRS_Show";
+const NUDGE_NAME: &str = "Local\\Jeily_Show";
 
 fn signal_nudge() {
     use windows::core::HSTRING;
@@ -2374,7 +2374,7 @@ fn setup_nudge(app: AppHandle) {
 fn main() {
     // --version：只打一行版本，不开界面
     if std::env::args().any(|a| a == "--version") {
-        println!("JeilyRS {}", config::version_text());
+        println!("Jeily {}", config::version_text());
         return;
     }
     // 服务模式：由服务管理器（SCM）调用，进分发循环常驻

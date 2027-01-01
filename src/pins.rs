@@ -201,9 +201,13 @@ pub fn view(cfg: &Value) -> Value {
         "pins": list,
         "maxPins": MAX_PINS,
         "maxCopies": MAX_COPIES,
-        "places": PLACE_ORDER
-            .iter()
-            .map(|k| json!({ "key": k, "label": place_label(k) }))
+        // 下拉的选项照原版 prefs.py：第一项是空值「不在任务栏显示」，后面才是四个位置
+        "places": std::iter::once(json!({ "key": "", "label": place_label("") }))
+            .chain(
+                PLACE_ORDER
+                    .iter()
+                    .map(|k| json!({ "key": k, "label": place_label(k) })),
+            )
             .collect::<Vec<_>>(),
         "labels": (0..MAX_PINS).map(copy_label).collect::<Vec<_>>(),
         // 配置页的「任务栏图标大小」：自动多大、滑块最大能拖到多少（逻辑像素）
