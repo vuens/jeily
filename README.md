@@ -87,6 +87,8 @@ py/             旧版 PyQt6 实现（冻结存档，见 py/README.md）
 - GitHub：[jeily-1.1.11-win64.zip](https://github.com/vuens/jeily/releases/download/v1.1.11/jeily-1.1.11-win64.zip)
 - Gitee：[捷易理-1.1.11-win64.zip](https://gitee.com/vuens/jeily/releases/download/v1.1.11/%E6%8D%B7%E6%98%93%E7%90%86-1.1.11-win64.zip)
 
+**这一版永久保留**：`v1.1.11` 是 PyQt6 版的唯一存档包，GitHub 与 Gitee 各留一份，以后清理历史版本（`v1.1.1` ~ `v1.1.10`）也不会删它。
+
 解压后直接跑里面的 `Jeily.exe`（老版），和正式版互不干扰：配置各存各的 `deskbook.dat`，
 任务栏小方块的窗口类、右键菜单的注册表键名也各用一套。两个版本别同时用同一个面板位置。
 
