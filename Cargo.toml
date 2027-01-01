@@ -1,8 +1,8 @@
 [package]
 name = "jeily-rs"
-version = "1.1.11"
+version = "2.0.0"
 edition = "2021"
-description = "捷易理（Jeily）Rust/Tauri 重写版"
+description = "捷易理（Jeily）：Windows 桌面启动器（Rust + Tauri）"
 
 [lib]
 name = "jeily_rs"

@@ -3,9 +3,10 @@
 仿「小 Q 书桌」的桌面图标面板：桌面上那块分页图标板、底下那排常驻栏、任务栏上那枚小方块，
 `Ctrl+Alt+D` 一按就开合。
 
-- 当前版本 **1.1.11**
-- **正式版**：Rust（Tauri 2 + 纯静态前端，无 Node 构建），源码就在本仓库根目录，产物 `Jeily.exe`
-- **旧版**：Python（PyQt6），源码在 [`py/`](py/)，冻结在 1.1.11，不再更新，只作存档与对照
+- 当前版本 **2.0.0**（Rust + Tauri 正式版）
+- **正式版**：Rust（Tauri 2 + 纯静态前端，无 Node 构建），源码就在本仓库根目录，单文件产物 `Jeily.exe`（约 8 MB）
+- **旧版**：Python（PyQt6），源码在 [`py/`](py/)，冻结在 1.1.11，不再更新，只作存档与对照；
+  成品包见[五、旧版下载](https://github.com/vuens/jeily/releases/download/v1.1.11/jeily-1.1.11-win64.zip)
 
 两个版本互不干扰：各自的程序目录里各有一份加密配置 `deskbook.dat`，可以同时装着用。
 
@@ -31,8 +32,12 @@
 
 ## 二、下载
 
-到 [Releases](../../releases) 拿 zip（`jeily-<版本>-win64.zip`）。
-`1.1.11` 及更早的包是旧版（PyQt6）实现；正式版从这棵树自己出包，`cargo build --release` 即可。
+正式版直接从 [Releases](../../releases) 拿 `jeily-2.0.0-win64.zip`（单文件 `Jeily.exe` + 说明），
+或者照下一节自己编。
+
+`1.1.11` 及更早的都是旧版（PyQt6）实现，最后一个能下载的老版本是
+[1.1.11](https://github.com/vuens/jeily/releases/download/v1.1.11/jeily-1.1.11-win64.zip)，
+Gitee 镜像在[这里](https://gitee.com/vuens/jeily/releases/download/v1.1.11/%E6%8D%B7%E6%98%93%E7%90%86-1.1.11-win64.zip)。
 
 ## 三、从源码构建（正式版）
 
@@ -76,6 +81,14 @@ py/             旧版 PyQt6 实现（冻结存档，见 py/README.md）
 `py/` 里是 1.1.11 的 PyQt6 实现——正式版就是照它 1:1 复刻的（同样的面板尺寸、格子算法、
 配置面板布局、任务栏方块摆位）。**这一份以后不再更新**，留着是为了对照行为、查历史实现。
 用法见 [`py/README.md`](py/README.md)。
+
+**老版最终版 1.1.11 下载**（PyQt6 打包，约 40 MB，开箱即用的 exe + `_internal`）：
+
+- GitHub：[jeily-1.1.11-win64.zip](https://github.com/vuens/jeily/releases/download/v1.1.11/jeily-1.1.11-win64.zip)
+- Gitee：[捷易理-1.1.11-win64.zip](https://gitee.com/vuens/jeily/releases/download/v1.1.11/%E6%8D%B7%E6%98%93%E7%90%86-1.1.11-win64.zip)
+
+解压后直接跑里面的 `Jeily.exe`（老版），和正式版互不干扰：配置各存各的 `deskbook.dat`，
+任务栏小方块的窗口类、右键菜单的注册表键名也各用一套。两个版本别同时用同一个面板位置。
 
 ## 六、许可
 

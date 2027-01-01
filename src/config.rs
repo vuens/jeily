@@ -9,8 +9,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 pub const APP_NAME: &str = "捷易理";
-pub const APP_VERSION: &str = "1.1.11";
-pub const APP_BUILD: &str = "2026-12-30";
+pub const APP_VERSION: &str = "2.0.0";
+pub const APP_BUILD: &str = "2027-01-01";
 pub const CONFIG_NAME: &str = "deskbook.dat";
 pub const MAGIC: &[u8; 4] = b"JYL1";
 pub const MAX_PANELS: usize = 6;
