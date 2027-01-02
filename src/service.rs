@@ -37,8 +37,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 
 pub const SERVICE_NAME: &str = "JeilyService";
-pub const SERVICE_DISPLAY: &str = "捷易理 桌面面板守护";
-pub const SERVICE_DESC: &str = "捷易理：开机或在当前用户会话被结束后自动拉起桌面面板，轮询 5 秒";
+pub const SERVICE_DISPLAY: &str = "Jeily 桌面面板守护";
+pub const SERVICE_DESC: &str = "Jeily：开机或在当前用户会话被结束后自动拉起桌面面板，轮询 5 秒";
 const POLL_SECONDS: u64 = 5;
 /// 服务要拉起的窗口程序名（正式版就是 `Jeily.exe`，装服务时按当前 exe 定）。
 const GUI_EXE: &str = "Jeily.exe";
@@ -475,7 +475,7 @@ unsafe extern "system" fn gw_proc(
         return true.into();
     }
     let title = String::from_utf16_lossy(&buf[..(n as usize).min(buf.len())]);
-    if !title.contains("捷易理") {
+    if !title.contains(crate::config::APP_NAME) {
         return true.into();
     }
     let mut pid = 0u32;

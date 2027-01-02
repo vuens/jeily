@@ -172,8 +172,85 @@ pub fn png_data_url(w: u32, h: u32, rgba: &[u8]) -> Option<String> {
 
 /* ---------------------------------------------------------------- 特殊图标来源 */
 
+/// 壳项（`::{CLSID}`）自己登记的 `DefaultIcon` 文件 + 图标号。
+///
+/// 照原版 `desk_icons.shell_default_icon`：**不能**走 `SHGetFileInfoW` —— 那条路取的是
+/// 系统图标表里的缓存位图，壳项换了 `DefaultIcon`（回收站清空变空桶）之后系统还会给旧图。
+/// 直接照注册表读 .ico / .png 文件，每次都是新读的。
+fn shell_default_icon_indexed(path: &str) -> Option<(String, i32)> {
+    let clsid = path.trim().strip_prefix("::")?;
+    if !clsid.starts_with('{') {
+        return None;
+    }
+    let key = format!("Software\\Classes\\CLSID\\{}\\DefaultIcon", clsid);
+    for root in [
+        winreg::enums::HKEY_CURRENT_USER,
+        winreg::enums::HKEY_LOCAL_MACHINE,
+    ] {
+        let Ok(k) = winreg::RegKey::predef(root).open_subkey(&key) else {
+            continue;
+        };
+        let Ok(raw) = k.get_value::<String, _>("") else {
+            continue;
+        };
+        let mut text = raw.trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let mut index = 0i32;
+        if text.starts_with('"') {
+            if let Some(end) = text[1..].find('"') {
+                let tail = text[end + 2..].trim_start_matches(',').trim().to_string();
+                if let Ok(v) = tail.parse::<i32>() {
+                    index = v;
+                }
+                text = text[1..1 + end].to_string();
+            }
+        } else if let Some((head, tail)) = text.rsplit_once(',') {
+            if let Ok(v) = tail.trim().parse::<i32>() {
+                index = v;
+                text = head.trim().to_string();
+            }
+        }
+        let file = expand_env(&text);
+        let low = file.to_lowercase();
+        if (low.ends_with(".ico") || low.ends_with(".png"))
+            && std::path::Path::new(&file).is_file()
+        {
+            return Some((file, index));
+        }
+    }
+    None
+}
+
+/// 壳项图标的签名（DefaultIcon 文件 + 图标号 + 修改时间 + 大小）。
+/// 前端每 3 秒比一次，变了就原地换图 —— 照原版 `DeskBook._watch_shell_icons`。
+pub fn shell_icon_sig(path: &str) -> String {
+    let Some((file, index)) = shell_default_icon_indexed(path) else {
+        return String::new();
+    };
+    let md = std::fs::metadata(&file).ok();
+    let mtime = md
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let len = md.map(|m| m.len()).unwrap_or(0);
+    format!("{}|{}|{}|{}", file, index, mtime, len)
+}
+
 /// 这些路径自己带图标信息，别交给壳去猜。
 fn special_icon(path: &str) -> Option<Vec<u8>> {
+    // 壳项：先按它自己的 DefaultIcon 抠（换状态能跟着变），没有才退回壳的缓存图标
+    if path.trim().starts_with("::") {
+        if let Some((ico, index)) = shell_default_icon_indexed(path) {
+            if let Some(png) = icon_from_file(&ico, index, 256) {
+                return Some(png);
+            }
+        }
+        return None;
+    }
     let low = path.to_lowercase();
     if low.ends_with(".url") {
         if let Some(png) = url_icon(path, 128) {

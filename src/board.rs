@@ -232,9 +232,9 @@ pub fn size(win: &Value) -> (f64, f64) {
 
 fn display_name(path: &str) -> String {
     if path.starts_with("::") {
-        let low = path.to_lowercase();
-        if low.contains("645ff040") || low.contains("recyclebin") {
-            return "回收站".into();
+        // 照原版 shell_display_name：内置表（此电脑 / 网络 / 控制面板…）优先，再读注册表
+        if let Some(n) = crate::shellops::shell_display_name(path) {
+            return n;
         }
         return path.trim_matches(':').to_string();
     }
@@ -554,6 +554,15 @@ pub fn add(dir: &Path, index: usize, paths: &[String], mode: &str) -> Value {
                     arr.push(json!({ "path": staged.clone(), "label": "" }));
                 } else {
                     win["items"] = json!([{ "path": staged.clone(), "label": "" }]);
+                }
+                // 桌面虚拟项：照原版 copy 留桌面图标、move 收起来（延迟 700ms 等登记落地）
+                if is_shell(&staged) {
+                    let clsid = staged.trim_start_matches("::").to_string();
+                    let want = mode == "copy";
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(700));
+                        crate::shellops::set_desk_icon(&clsid, want);
+                    });
                 }
                 added.push(staged);
             }

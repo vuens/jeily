@@ -346,6 +346,16 @@ html, body {
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
   color: var(--menuFg);
   font-size: 12px;
+  /* 菜单在窗口里画（QMenu 那种独立窗口能溢出屏幕，这里不行）：
+     项一多就会顶出面板被裁掉，所以自己滚，滚得到才不会点不到 */
+  max-height: calc(100vh - 10px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#menu::-webkit-scrollbar, #menu2::-webkit-scrollbar { width: 6px; }
+#menu::-webkit-scrollbar-thumb, #menu2::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 3px;
 }
 #menu .mi, #menu2 .mi {
   padding: 7px 16px;
@@ -401,6 +411,10 @@ html, body {
 .modalCard, .sheetCard {
   min-width: 300px;
   max-width: 420px;
+  /* 窗口本身只有 400 出头高：卡片别被 flex 压扁，内容高了就自己滚 */
+  flex: 0 0 auto;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 16px 18px;
   border-radius: 14px;
   background: var(--menuBg);
@@ -411,6 +425,39 @@ html, body {
 .modalTitle { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 .modalText { font-size: 12px; color: var(--hint); line-height: 1.5; margin-bottom: 12px; }
 .modalBtns { display: flex; gap: 8px; justify-content: flex-end; }
+/* 卡片比窗口高时要能滚，按钮钉在可见底边——不然「确定」永远在窗外 */
+.modalCard > .modalBtns {
+  position: sticky;
+  bottom: 0;
+  padding-top: 8px;
+  background: var(--menuBg);
+}
+/* 「从桌面挑几个」：说明 + 全选/全不选 + 可勾选的清单（照原版 420x460 那个对话框） */
+.pickTip { font-size: 11px; color: var(--hint); line-height: 1.55; margin-bottom: 8px; }
+.pickTools { display: flex; gap: 8px; justify-content: flex-end; margin-bottom: 6px; }
+.pickList {
+  /* 面板窗口自己才 400 出头高，列表给死高度才不会被挤成一条缝，
+     也别太高——得给下面的「确定 / 算了」留出位置 */
+  flex: 0 0 auto;
+  height: 118px;
+  overflow-y: auto;
+  border: 1px solid var(--menuBorder);
+  border-radius: 8px;
+  padding: 4px;
+}
+.pickRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--menuFg);
+}
+.pickRow:hover { background: var(--accent); color: #fff; }
+.pickRow input[type='checkbox'] { width: 13px; height: 13px; margin: 0; flex: 0 0 auto; }
+.pickName { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .btn {
   padding: 6px 14px;
   border-radius: 9px;
@@ -504,16 +551,16 @@ body.gear-mode #gearMenu {
   min-width: 0;
   height: auto;
   border-radius: 10px;
-  /* 底子跟面板那套玻璃一模一样（同一组渐变三档 + 面板边框色 + 面板自己的透明度），
-     面板是 94% 它就是 94%，面板拉透它一起透 —— 用户说的「风格不随面板改变」就是这条。
-     注意别在这里写 max(var(--op), …)：带函数的那种写法会把整条 background 声明变成无效。 */
+  /* 底子跟面板同一组渐变三档，但**不跟面板的透明度走**：面板拉到 20% 时这块设置面板
+     也必须是实底的，否则背后的字全透上来，滑条和读数都没法看。
+     所以这里用 rgb() 而不是 rgba(var(--c1), var(--op))，边框也换成固定的菜单边框色。 */
   background: linear-gradient(
     160deg,
-    rgba(var(--c1), var(--op)) 0%,
-    rgba(var(--c2), var(--op)) 58%,
-    rgba(var(--c3), var(--op)) 100%
+    rgb(var(--c1)) 0%,
+    rgb(var(--c2)) 58%,
+    rgb(var(--c3)) 100%
   );
-  border: 1px solid var(--borderCol);
+  border: 1px solid var(--menuBorder);
   color: var(--text);
   box-shadow: 0 12px 30px var(--shadow);
 }
@@ -521,6 +568,10 @@ body.gear-mode #gearMenu {
 /* ---------------- 配置面板（数值照 prefs.py 的 _qss()，布局照它的四段：
    标题行 / 上方 tab 行 / 内容 / 底部取消·确定） */
 #sheet { z-index: 160; background: rgba(0, 0, 0, 0.55); }
+/* 配置面板里弹的二次确认（删板、移出选中…）必须压在 sheet 之上：
+   #modal 与 #sheet 原本共用 140，而 sheet 后面单独提到 160，
+   结果在配置面板里点「删除这个桌面窗口」时确认框被 sheet 整个盖住 —— 看着就是点了没反应。 */
+#modal { z-index: 200; }
 /* 卡片：900×1002（原版 dialog 的客户区），圆角 12。
    1px 边框用 inset 阴影画 —— QDialog 的 1px 线不占内容区，用 border 会让里面每一样
    都往右下偏 1px（量下来 title 该在 22 变 23、body 该在 26 变 27）。
@@ -541,8 +592,11 @@ body.gear-mode #gearMenu {
   color: var(--menuFg);
 }
 
-.cfgTitleRow { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 21px; }
-.cfgTitle { font-size: 17px; font-weight: 600; color: var(--title); }
+/* 按住标题行能拖窗口，光标给成「抓手」（原版是系统标题栏，光标本来就那样）。
+   ? 和 ✕ 是 button，下面单独给回默认箭头 —— 别让它们看着像能拖。 */
+.cfgTitleRow { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 21px; cursor: grab; }
+.cfgTitleRow button { cursor: default; }
+.cfgTitle { font-size: 17px; font-weight: 600; color: var(--title); cursor: grab; }
 .cfgVer { font-size: 12px; color: var(--hint); padding-top: 4px; }
 .cfgFill { flex: 1 1 auto; }
 .cfgHelp {
@@ -624,6 +678,26 @@ body.light .cfgBody::-webkit-scrollbar-thumb { background: rgba(16, 24, 40, 0.18
 }
 .cfgCtrl { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cfgHint { font-size: 12px; color: var(--hint); line-height: 1.5; margin: 10px 0 8px 146px; }
+
+/* 「桌面窗口」页：六条滑块排成三行两列（图标大小/每行几格 · 能放几行/列距 · 行距/透明度）。
+   每格自己一套「标签 + 滑条 + 数值，说明跟在下面」，两列各自算高，页面高度砍掉一半。 */
+.cfgGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 40px;
+  row-gap: 2px;
+  align-items: start;
+  margin-top: 2px;
+}
+.cfgCell { min-width: 0; display: flex; flex-direction: column; }
+.cfgCell .cfgRow { margin-top: 6px; gap: 10px; }
+.cfgCell .cfgField { width: 86px; flex: 0 0 86px; padding-top: 6px; }
+.cfgCell .cfgHint { margin: 6px 0 4px 96px; line-height: 1.45; }
+/* 半宽格子里的滑条撑满剩余宽度（原版那 300 宽在这里放不下）；
+   要压过下面的 #sheet input.cfgRangeWide，所以选择器也挂 #sheet。 */
+#sheet .cfgCell input.cfgRange,
+#sheet .cfgCell input.cfgRangeWide { flex: 1 1 auto; width: auto; min-width: 56px; }
+.cfgCell .cfgVal { width: 54px; flex: 0 0 54px; }
 
 .cfgInput {
   height: 30px; width: 320px; max-width: 100%;
@@ -790,6 +864,7 @@ body.board-mode #boardRoot { display: block; }
   align-items: center;
   gap: 6px;
   padding: 7px 18px 0 14px;
+  cursor: grab;
 }
 
 #boardTitle {
@@ -800,7 +875,7 @@ body.board-mode #boardRoot { display: block; }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  cursor: default;
+  cursor: grab;
 }
 
 #boardGear {
@@ -838,7 +913,8 @@ body.board-mode #boardRoot { display: block; }
   width: var(--bcellW);
   height: var(--bcellH);
   border-radius: 9px;
-  cursor: default;
+  /* 原版 desktwin 的格子是 setCursor(PointingHandCursor)：悬停要小手，不是箭头 */
+  cursor: pointer;
   user-select: none;
 }
 .bcell.hover { background: var(--bhover); }
@@ -900,7 +976,7 @@ body.board-mode #boardRoot { display: block; }
   background: rgba(0, 0, 0, 0.5);
 }
 .helpCard {
-  width: 620px; max-width: calc(100vw - 40px);
+  width: 680px; max-width: calc(100vw - 40px);
   max-height: calc(100vh - 60px);
   display: flex; flex-direction: column;
   background: var(--menuBg); border: 1px solid var(--menuBorder);
@@ -911,37 +987,134 @@ body.board-mode #boardRoot { display: block; }
   font-size: 15px; font-weight: 600; color: var(--menuFg);
   margin-bottom: 6px;
 }
+/* 头部：程序 logo + 中文名 / 英文名 / 版本胶囊（程序里别处只用 Jeily，这页才写捷易理） */
+.helpHero {
+  display: flex; align-items: center; gap: 14px;
+  padding: 0 2px 12px 2px; margin-bottom: 12px;
+  border-bottom: 1px solid var(--menuBorder);
+  /* 无边框窗口的拖动区：点住这里整窗跟着走，光标给个小手 */
+  cursor: grab;
+}
+.helpHero:active { cursor: grabbing; }
+.helpLogo {
+  width: 54px; height: 54px; flex: 0 0 54px;
+  border-radius: 14px; user-select: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+.helpHeroText { min-width: 0; display: flex; flex-direction: column; gap: 2px; cursor: grab; }
+.helpHeroText:active { cursor: grabbing; }
+.helpName { font-size: 21px; font-weight: 700; letter-spacing: 0.5px; color: var(--menuFg); line-height: 1.2; }
+.helpSub { font-size: 12.5px; color: var(--hint); }
+.helpChips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
+.helpChip {
+  font-size: 11px; line-height: 17px; padding: 0 8px; border-radius: 999px;
+  border: 1px solid var(--menuBorder); color: var(--hint);
+}
+/* 开场白：两块浅底卡片，跟下面的分节拉开层次 */
+.helpIntro {
+  font-size: 13px; line-height: 1.62; color: var(--menuFg);
+  background: var(--cardTint); border: 1px solid var(--menuBorder);
+  border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;
+}
+.helpIntro.sub { font-size: 12.5px; color: var(--hint); margin-bottom: 14px; }
+/* 分节：小方块编号 + 标题，条目缩进对齐正文 */
+.helpSec { margin-bottom: 12px; }
+.helpSecHead {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 14px; font-weight: 600; color: var(--menuFg);
+  margin: 0 0 6px 0;
+}
+.helpNum {
+  width: 19px; height: 19px; flex: 0 0 19px; border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700; color: #fff;
+}
 .helpBody {
   flex: 1 1 auto; overflow-y: auto; min-height: 0;
-  padding-right: 10px; padding-bottom: 4px;
+  padding-right: 10px; padding-bottom: 14px;
 }
 .helpBody::-webkit-scrollbar { width: 8px; }
 .helpBody::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.16); border-radius: 4px;
 }
 .helpH { font-size: 15px; font-weight: 600; margin: 16px 0 8px 0; }
-.helpP { margin: 0 0 8px 0; line-height: 1.55; font-size: 13px; color: var(--menuFg); }
+.helpP { margin: 0 0 7px 27px; line-height: 1.58; font-size: 13px; color: var(--menuFg); }
 .helpK { font-weight: 600; }
 .helpP code, .helpBody code {
   font-family: Consolas, monospace; font-size: 12px;
   background: var(--cardTint); padding: 1px 5px; border-radius: 4px;
 }
-.helpVer { margin: 16px 0 4px 0; font-size: 12px; color: var(--hint); }
+.helpVer { margin: 0; font-size: 12px; color: var(--hint); flex: 1 1 auto; }
+/* 底部：左一句版本说明、右边「知道了」，跟正文分开 */
+.helpFoot {
+  display: flex; align-items: center; gap: 10px;
+  margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid var(--menuBorder);
+}
 
 /* 说明窗口（label = help）：整窗就是一张卡片，没有遮罩 */
 body.help-mode #root, body.help-mode #boardRoot, body.help-mode #toasts,
 body.help-mode #menu, body.help-mode #menu2, body.help-mode #modal, body.help-mode #sheet,
 body.help-mode #gearMenu { display: none !important; }
-body.help-mode { margin: 0; background: transparent; overflow: hidden; }
+body.help-mode { margin: 0; background: var(--menuBg); overflow: hidden; }
 .helpCardFull {
+  position: relative;
   width: 100%; height: 100%; max-width: none; max-height: none;
   border-radius: 10px; padding: 16px 16px 12px 18px;
   box-sizing: border-box; overflow: hidden;
 }
+/* 单独窗口里卡片要顶满整窗（.helpCard 那套 680px 是面板内浮层用的尺寸） */
+body.help-mode .helpCardFull {
+  position: fixed !important; inset: 0 !important;
+  width: auto !important; height: auto !important;
+  margin: 0 !important; max-width: none !important; max-height: none !important;
+  border-radius: 0 !important; border: none !important; box-shadow: none !important;
+}
 /* 说明窗口的「知道了」：固定高度、别被正文挤掉，也别压到滚动条上 */
+.helpCardFull > .helpFoot { flex: 0 0 auto; }
+/* 右上角 ×：无边框窗口没有系统按钮，自己放一个，省得只能靠「知道了」 */
+.helpCardFull > .helpX {
+  position: absolute; top: 8px; right: 10px;
+  width: 28px; height: 28px; padding: 0; line-height: 1;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--hint);
+  font: inherit; font-size: 18px; cursor: pointer;
+}
+.helpCardFull > .helpX:hover {
+  background: rgba(228, 79, 79, 0.14); color: #e44f4f;
+  border-color: rgba(228, 79, 79, 0.45);
+}
 .helpCardFull > .cfgBtn {
   flex: 0 0 auto; height: 32px; margin: 10px auto 0 auto;
 }
+
+/* 「从桌面挑几个」（label = pick）：独立窗口，整窗铺满，不再受面板高度限制 */
+body.pick-mode #root, body.pick-mode #boardRoot, body.pick-mode #toasts,
+body.pick-mode #menu, body.pick-mode #menu2, body.pick-mode #modal, body.pick-mode #sheet,
+body.pick-mode #gearMenu { display: none !important; }
+body.pick-mode {
+  margin: 0;
+  background: var(--menuBg, #1b1f27);
+  color: var(--menuFg, #e8eaee);
+  overflow: hidden;
+}
+.pickCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100vh;
+  box-sizing: border-box;
+  padding: 14px 16px;
+}
+.pickCard > .pickTip, .pickCard > .pickTools, .pickCard > .pickBtns { flex: 0 0 auto; }
+.pickCard > .pickList {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 120px;
+  max-height: none;
+}
+.pickBtns { display: flex; gap: 8px; justify-content: flex-end; padding-top: 4px; }
 
 /* ------- 拖拽 / 框选 / 页签拖动 / 页签内改名（照 PyQt 版那几个自绘元素） */
 .dragGhost {

@@ -6,6 +6,7 @@
 pub mod board;
 pub mod config;
 pub mod dialogs;
+pub mod dnd;
 pub mod icons;
 pub mod service;
 pub mod panels;
@@ -235,6 +236,11 @@ impl Book {
         if !custom.is_empty() {
             return custom;
         }
+        // 壳项（::{CLSID}）：照原版 shell_display_name —— 内置表优先，再读 CLSID 键默认值，
+        // 别把 `::{26EE0668-…}` 这种原始串当名字显示出去。
+        if let Some(n) = crate::shellops::shell_display_name(path) {
+            return n;
+        }
         Path::new(path)
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -299,6 +305,12 @@ impl Book {
             "panel": self.panel,
             "items": items,
             "dock": dock,
+            "hiddenCount": self
+                .data
+                .get("hidden")
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0),
             "pages": self.page_count(),
             "titles": self.page_titles(),
             "layout": {
@@ -497,10 +509,31 @@ impl Book {
         let mut added = Vec::new();
         for path in paths {
             let p = path.trim();
-            if p.is_empty() || !Path::new(p).exists() {
+            if p.is_empty() {
                 continue;
             }
+            // 桌面虚拟项（此电脑 / 网络 / 控制面板 / 回收站）：照原版 stage_drop 直接登记
+            // 它的 `::{CLSID}`，不建快捷方式、不搬文件（桌面那个是壳里的对象，没有文件可搬）
             if p.starts_with("::") {
+                if known.insert(lower(p)) {
+                    if let Some(arr) = self.data["items"].as_array_mut() {
+                        arr.push(json!(p));
+                    }
+                    let page = self.first_page_with_room();
+                    self.set_page(p, page);
+                    added.push(p.to_string());
+                    // 原版是 QTimer.singleShot(700) 再动桌面图标：复制保证桌面那份还在，
+                    // 移动才把它从桌面收起来。这边同样延迟，等登记先落地。
+                    let clsid = p.trim_start_matches("::").to_string();
+                    let want = mode == "copy";
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(700));
+                        crate::shellops::set_desk_icon(&clsid, want);
+                    });
+                }
+                continue;
+            }
+            if !Path::new(p).exists() {
                 continue;
             }
             let ext = Path::new(p)
@@ -547,6 +580,126 @@ impl Book {
             }
         }
         added
+    }
+
+    /// 把「从面板移出」过的东西都放回来（原版 `_restore_all`），落在当前这一页。
+    pub fn restore_all(&mut self, page: usize) -> usize {
+        let hidden: Vec<String> = self
+            .data
+            .get("hidden")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        let mut items: Vec<String> = self.items();
+        let mut n = 0;
+        for p in hidden {
+            if !Path::new(&p).exists() {
+                continue;
+            }
+            if items.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
+                continue;
+            }
+            items.push(p.clone());
+            self.set_page(&p, page);
+            n += 1;
+        }
+        self.data["items"] = json!(items);
+        self.data["hidden"] = json!([]);
+        self.save();
+        n
+    }
+
+    /// 扫一遍这块面板的快捷方式目录：没人引用的 .lnk/.url 全丢回收站，返回清掉几个
+    /// （原版 `_sweep_shortcut_dir`）。
+    pub fn sweep_shortcuts(&self) -> usize {
+        let home = self.shortcuts_home();
+        let mut used: HashSet<String> = self.items().iter().map(|p| lower(p)).collect();
+        if let Some(dock) = self.data.get("dock").and_then(Value::as_array) {
+            for d in dock {
+                if let Some(s) = d.as_str() {
+                    used.insert(lower(s));
+                }
+            }
+        }
+        if let Some(names) = self.data.get("names").and_then(Value::as_object) {
+            for k in names.keys() {
+                used.insert(lower(k));
+            }
+        }
+        let Ok(rd) = std::fs::read_dir(&home) else { return 0 };
+        let mut n = 0;
+        for e in rd.flatten() {
+            let p = e.path();
+            let ext = p
+                .extension()
+                .map(|x| x.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if ext != "lnk" && ext != "url" {
+                continue;
+            }
+            if !p.is_file() {
+                continue;
+            }
+            let ps = p.to_string_lossy().to_string();
+            if used.contains(&lower(&ps)) {
+                continue;
+            }
+            if crate::shellops::recycle(&ps) {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// 「从桌面挑几个…」的候选（照原版 `_pick_from_desktop` + `_scan`）：
+    /// 先四个桌面虚拟项（还没上面板的），再用户桌面、公共桌面里能启动的东西。
+    pub fn desktop_candidates(&self) -> Vec<Value> {
+        let mut have: HashSet<String> = self.items().iter().map(|p| lower(p)).collect();
+        if let Some(dock) = self.data.get("dock").and_then(Value::as_array) {
+            for d in dock {
+                if let Some(s) = d.as_str() {
+                    have.insert(lower(s));
+                }
+            }
+        }
+        let mut out: Vec<Value> = Vec::new();
+        for (clsid, name) in crate::shellops::DESKTOP_VIRTUALS {
+            let p = format!("::{}", clsid);
+            if !have.contains(&lower(&p)) {
+                out.push(json!({ "path": p, "label": name, "shell": true }));
+            }
+        }
+        const EXTS: [&str; 7] = [".lnk", ".url", ".exe", ".bat", ".cmd", ".msc", ".appref-ms"];
+        use std::os::windows::fs::MetadataExt;
+        let mut seen: HashSet<String> = HashSet::new();
+        for dir in crate::shellops::desktop_dirs() {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            let mut entries: Vec<_> = rd.flatten().collect();
+            // 按名字排，跟资源管理器看着的顺序一致
+            entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
+            for e in entries {
+                let low = e.file_name().to_string_lossy().to_lowercase();
+                if low == "desktop.ini" || low == "thumbs.db" || low.ends_with(".tmp") {
+                    continue;
+                }
+                let Ok(md) = e.metadata() else { continue };
+                if md.file_attributes() & 0x2 != 0 {
+                    continue; // 隐藏项不进候选
+                }
+                if !md.is_dir() && !EXTS.iter().any(|x| low.ends_with(x)) {
+                    continue;
+                }
+                let path = e.path();
+                let ps = path.to_string_lossy().to_string();
+                let key = lower(&ps);
+                if have.contains(&key) || !seen.insert(key) {
+                    continue;
+                }
+                let label = self.name_of(&ps);
+                out.push(json!({ "path": ps, "label": label, "shell": false }));
+            }
+        }
+        out
     }
 
     fn first_page_with_room(&self) -> usize {

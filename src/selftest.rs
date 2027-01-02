@@ -38,7 +38,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 pub fn run() -> i32 {
     let mut c = Checker::new();
-    println!("捷易理 自检（{}）", config::version_text());
+    println!("Jeily 自检（{}）", config::version_text());
 
     // ---- 1. 真机配置（只读）
     let real = PathBuf::from(r"D:\Green_Softs\Jeily");

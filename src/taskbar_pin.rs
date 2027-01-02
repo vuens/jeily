@@ -140,7 +140,7 @@ pub fn start(app: AppHandle) {
 
 unsafe fn run() {
     let hinst = GetModuleHandleW(None).unwrap_or_default();
-    let class = w!("JeilyRSPin");
+    let class = w!("JeilyPin");
     // 已有同类窗口（上一次运行没退干净）就不再注册，避免 RegisterClassW 失败
     let mut wc = WNDCLASSW::default();
     wc.lpfnWndProc = Some(pin_proc);
@@ -156,7 +156,7 @@ unsafe fn run() {
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
             class,
-            w!("捷易理"),
+            w!("JeilyPin"),
             WS_POPUP,
             0,
             0,

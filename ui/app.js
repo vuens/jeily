@@ -95,6 +95,12 @@ async function boot() {
     if (paths && paths.length) await dropPaths(paths);
   });
 
+  // 拖文件进来（原生接管那条：桌面虚拟项「此电脑 / 网络 / 控制面板」也能拖，给的是 ::{CLSID}）
+  await T.event.listen('native-drop', async (e) => {
+    const paths = (e.payload && e.payload.paths) || [];
+    if (paths.length) await dropPaths(paths);
+  });
+
   // 拖文件进来
   try {
     const wv = T.webview.getCurrentWebview();
@@ -1112,6 +1118,14 @@ function fillMenu(el, entries) {
   });
 }
 
+/* 原版 DESKTOP_VIRTUALS：右键「桌面图标」子菜单里能放回桌面的那四个 */
+const DESK_VIRTUALS = [
+  { clsid: '{20D04FE0-3AEA-1069-A2D8-08002B30309D}', name: '此电脑' },
+  { clsid: '{645FF040-5081-101B-9F08-00AA002F954E}', name: '回收站' },
+  { clsid: '{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}', name: '网络' },
+  { clsid: '{26EE0668-A00A-44D7-9371-BEB064C98683}', name: '控制面板' },
+];
+
 function openMenu(ev, entries) {
   closeSub();
   const m = $('menu');
@@ -1148,7 +1162,7 @@ async function cellMenu(ev, item, small) {
   try {
     const verbs = await invoke('item_verbs', { path: item.path });
     verbs.forEach((v) => {
-      entries.push({ label: v.label, fn: () => invoke('item_run_verb', { path: item.path, verb: v.verb }) });
+      entries.push({ label: v.label, fn: () => invoke('item_run_verb', { path: item.path, verb: v.verb }).then(() => afterShellVerb()) });
     });
   } catch (e) {
     /* 读注册表失败就当没有动词 */
@@ -1323,8 +1337,62 @@ function blankMenu(ev) {
     },
   });
   entries.push({ sep: true });
+  entries.push({ label: '从桌面挑几个…', fn: () => invoke('pick_open').catch(() => {}) });
   entries.push({ label: '添加程序…', fn: () => addByDialog('file') });
   entries.push({ label: '添加文件夹…', fn: () => addByDialog('folder') });
+  // 原版这两项紧跟「添加文件夹…」：打开桌面文件夹，以及把拖走/收起过的桌面图标放回去
+  entries.push({ label: '打开桌面文件夹', fn: () => invoke('open_desktop').catch(() => {}) });
+  entries.push({
+    label: '桌面图标',
+    items: [
+      ...DESK_VIRTUALS.map((v) => ({
+        label: `放回桌面：${v.name}`,
+        fn: () => invoke('desk_icon_set', { clsid: v.clsid, visible: true }).catch(() => {}),
+      })),
+      { sep: true },
+      {
+        label: '把四个都放回桌面',
+        fn: () => {
+          DESK_VIRTUALS.forEach((v) => {
+            invoke('desk_icon_set', { clsid: v.clsid, visible: true }).catch(() => {});
+          });
+        },
+      },
+    ],
+  });
+  entries.push({ sep: true });
+  // 原版：有「移出过」的东西时才给这一项
+  if (ST.hiddenCount > 0) {
+    entries.push({
+      label: '把移出的都放回来',
+      fn: async () => {
+        try {
+          const n = await invoke('restore_hidden', { page: PAGE });
+          ICONS.clear();
+          ST = await invoke('panel_view');
+          render();
+          await resize();
+          toast(n ? `放回来 ${n} 个` : '没有能放回来的');
+        } catch (e) {
+          toast(String(e), 'warn');
+        }
+      },
+    });
+  }
+  entries.push({ sep: true });
+  entries.push({
+    label: '清理 shortcuts 里没用的快捷方式',
+    fn: async () => {
+      try {
+        const n = await invoke('sweep_shortcuts');
+        ST = await invoke('panel_view');
+        render();
+        toast(n ? `清掉 ${n} 个没人用的快捷方式（都在回收站）` : 'shortcuts 里没有多余的快捷方式');
+      } catch (e) {
+        toast(String(e), 'warn');
+      }
+    },
+  });
   entries.push({ sep: true });
   entries.push({ label: '配置…', fn: () => invoke('cfg_open', { top: 0 }).catch(() => {}) });
   openMenu(ev, entries);
@@ -1399,45 +1467,159 @@ function prompt2(title, value) {
     $('modalTitle').textContent = title;
     const body = $('modalText');
     body.innerHTML = '';
-    const input = document.createElement('input');
-    input.type = 'text';
+    const input = document.createElement('textarea');
+    input.rows = 3;
     input.value = value || '';
     input.style.cssText =
-      'width:100%;padding:6px 9px;border-radius:8px;border:1px solid var(--menuBorder);' +
-      'background:var(--editBg);color:var(--menuFg);font-size:12px;outline:none';
+      'width:100%;height:68px;padding:6px 9px;border-radius:8px;border:1px solid var(--menuBorder);' +
+      'background:var(--editBg);color:var(--menuFg);font-size:12px;outline:none;resize:none;' +
+      'line-height:1.5;font-family:inherit;box-sizing:border-box';
     body.appendChild(input);
     const row = $('modalBtns');
     row.innerHTML = '';
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      box.onkeydown = null;
+      box.classList.add('hidden');
+      resolve(val);
+    };
     const ok = document.createElement('button');
     ok.className = 'btn primary';
     ok.textContent = '确定';
-    ok.onclick = () => {
-      box.classList.add('hidden');
-      resolve(input.value.trim());
+    ok.onclick = () => finish(input.value.trim());
+    const no = document.createElement('button');
+    no.className = 'btn';
+    no.textContent = '算了';
+    no.onclick = () => finish(null);
+    row.appendChild(ok);
+    row.appendChild(no);
+    box.classList.remove('hidden');
+    // 多行输入：Enter 就是换行，不再抢；提交用 Ctrl+Enter 或点「确定」，Esc 取消。
+    // 输入法组合态（isComposing / keyCode 229）先放过，免得把半截拼音提交上去。
+    box.onkeydown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault(); e.stopPropagation(); finish(input.value.trim());
+      } else if (e.key === 'Escape') {
+        e.preventDefault(); e.stopPropagation(); finish(null);
+      }
+    };
+    setTimeout(() => { input.focus(); input.select(); }, 0);
+  });
+}
+
+/* 原版 _pick_from_desktop：「从桌面挑几个」是个独立的 QDialog（420x460），比面板本身还高。
+   塞进面板 webview 里只能跟着面板 411 高、列表被挤成一条缝，所以单开一个原生窗口（label=pick）。 */
+async function pickBoot() {
+  document.body.classList.add('pick-mode');
+  try {
+    const st = await invoke('panel_view');
+    const skin = (st && st.layout && st.layout.skin) || 'dark';
+    document.documentElement.dataset.skin = skin;
+    document.documentElement.style.colorScheme = skin;
+  } catch (e) {
+    /* 取不到皮肤就按默认来 */
+  }
+
+  async function paint() {
+    let items = [];
+    try {
+      items = await invoke('desktop_candidates');
+    } catch (e) {
+      items = [];
+    }
+    document.body.innerHTML = '';
+    const card = document.createElement('div');
+    card.className = 'pickCard';
+    const tip = document.createElement('div');
+    tip.className = 'pickTip';
+    tip.textContent = items.length
+      ? '想加的打勾，勾几个就加几个，顺序按你现在看到的排。最上面四个是桌面上的「此电脑 / 回收站 / 网络 / 控制面板」，从桌面拖不进来时在这里勾就行。'
+      : '桌面上的东西都已经在面板上了。';
+    card.appendChild(tip);
+
+    const tools = document.createElement('div');
+    tools.className = 'pickTools';
+    const list = document.createElement('div');
+    list.className = 'pickList';
+    const boxes = [];
+    items.forEach((it) => {
+      const row = document.createElement('label');
+      row.className = 'pickRow';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      const name = document.createElement('span');
+      name.className = 'pickName';
+      name.textContent = it.label || it.path;
+      row.title = it.shell ? '桌面上的系统图标' : it.path;
+      row.appendChild(cb);
+      row.appendChild(name);
+      list.appendChild(row);
+      boxes.push(cb);
+    });
+    let ok;
+    const mkBtn = (text, fn) => {
+      const b = document.createElement('button');
+      b.className = 'btn';
+      b.textContent = text;
+      b.onclick = fn;
+      tools.appendChild(b);
+      return b;
+    };
+    mkBtn('全选', () => boxes.forEach((b) => (b.checked = true)));
+    mkBtn('全不选', () => boxes.forEach((b) => (b.checked = false)));
+    card.appendChild(tools);
+    card.appendChild(list);
+
+    const foot = document.createElement('div');
+    foot.className = 'pickBtns';
+    ok = document.createElement('button');
+    ok.className = 'btn primary';
+    ok.textContent = '确定';
+    ok.onclick = async () => {
+      const picked = items.filter((_, i) => boxes[i].checked).map((it) => it.path);
+      if (!picked.length) {
+        invoke('pick_close').catch(() => {});
+        return;
+      }
+      try {
+        await invoke('pick_commit', { paths: picked });
+      } catch (e) {
+        invoke('log_debug', { text: 'pick_commit ' + e }).catch(() => {});
+      }
     };
     const no = document.createElement('button');
     no.className = 'btn';
     no.textContent = '算了';
-    no.onclick = () => {
-      box.classList.add('hidden');
-      resolve(null);
+    no.onclick = () => invoke('pick_close').catch(() => {});
+    foot.appendChild(ok);
+    foot.appendChild(no);
+    card.appendChild(foot);
+    document.body.appendChild(card);
+    document.onkeydown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        ok.click();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        no.click();
+      }
     };
-    row.appendChild(ok);
-    row.appendChild(no);
-    box.classList.remove('hidden');
-    input.focus();
-    input.select();
-    input.onkeydown = (e) => {
-      if (e.key === 'Enter') ok.click();
-      if (e.key === 'Escape') no.click();
-    };
+  }
+
+  await T.event.listen('open-pick', () => {
+    paint().catch(() => {});
   });
+  await paint();
 }
 
 function toast(text, kind) {
   const el = document.createElement('div');
   el.className = 'toast' + (kind === 'warn' ? ' warn' : '');
-  el.innerHTML = `<span class="k">捷易理</span>${text}`;
+  el.innerHTML = `<span class="k">Jeily</span>${text}`;
   $('toasts').appendChild(el);
   setTimeout(() => {
     el.style.transition = 'opacity .3s';
@@ -1692,20 +1874,14 @@ async function cfgBoards() {
 /* 「?」使用说明：正文照 helpdoc.py 的八节抄，配色跟当前皮肤走 */
 function helpSections() {
   return [
-    ['', [
-      '这是一个常驻托盘的小启动器：把平时最常用的快捷方式收进一块<b>面板</b>里，'
-      + '再在桌面上给自己留几块<b>桌面窗口</b>（板子）。开关一次都在一两下鼠标之内，桌面本身不用堆满图标。',
-      '这个程序是为了<b>复刻「小 Q 书桌」</b>而开发的：桌面上的图标面板、底下的常驻栏、'
-      + '一按就开合的用法都照着它来做，分页、任务栏小方块、配置面板是后来自己补的。',
-    ]],
-    ['一、一分钟上手', [
+    ['一分钟上手', [
       '启动后只在右下角留一个托盘图标，不弹窗、不占屏幕。',
       '按 <k>Ctrl+Alt+D</k>（可在配置里改），或者单击托盘图标，面板弹出；再按一次收起。',
       '把桌面上的快捷方式、程序、文件夹、文档直接拖进面板或板子，松手时问一句「复制 / 移动」，按需要选一个即可。',
       '托盘右键第一项「配置…」（或在面板里点右上角 ⚙ → 最右「程序配置」）打开配置面板，'
       + '改快捷键、任务栏小方块、每块板的样子。',
     ]],
-    ['二、面板', [
+    ['面板', [
       '点面板<b>外面</b>任意处就自动收起，不用去找关闭按钮；点面板里面不会收。',
       '图标<b>单击即开</b>，不用双击；空白处按住拖动是框选，<k>Ctrl+单击</k> 是加选/取消（不会打开）。',
       '按住某一格拖动可以换位置；拖标题栏、卡片边距或底排空白处是整块移动面板。',
@@ -1715,7 +1891,7 @@ function helpSections() {
       '全屏游戏、看片、放映 PPT 的时候面板会自动藏起来，退出全屏自己回来。',
       '卡片底色是当场抓屏做的毛玻璃；抓不到（远程桌面、纯色壁纸）就退回纯渐变，不影响使用。',
     ]],
-    ['三、桌面窗口（板子）', [
+    ['桌面窗口（板子）', [
       '配置面板上方最右「＋ 添加桌面窗口」就能在桌面上放一块空白板，最多 6 块，每块板在配置里占一个 tab，板子改了名字 tab 也跟着改。',
       '拖整块：按<b>标题栏、标题字，或板子最外那圈边距</b>拖；空着的地方拖是框选，不会带着板子跑。',
       '改行列：拖<b>四个角</b>。拖左上角保右下角、拖右下角保左上角，列和行能一起改。',
@@ -1726,7 +1902,7 @@ function helpSections() {
       '透明度只让<b>底子</b>变透，图标和名字始终实的；拉到 0% 也还能点、能拖东西进去。',
       '格子不够时往里拖会<b>自动加行</b>（行满再加列），不会出现「拖进去看不见」；真塞满 600 格才会提示这块板满了。',
     ]],
-    ['四、任务栏按钮与快捷键', [
+    ['任务栏按钮与快捷键', [
       '任务栏上那枚小方块，是主按钮；还能再加最多 5 个副本，每枚都能单独设快捷键、位置、大小、左右微调、图标，互不干扰。',
       '位置四档：固定在任务栏图标左侧、开始按钮右侧（Windows 默认）、开始按钮右侧（Start11）、任务栏右侧（贴托盘左边，不挡时间）。下拉一选，任务栏上立刻摆过去预览。',
       '大小可以勾「自动」跟着任务栏高矮走，也能自己拖；「左右微调」−200～+200，默认居中，只挪这一枚。',
@@ -1737,7 +1913,7 @@ function helpSections() {
       + '里面的快捷方式也存在它自己的 <code>shortcuts\\副本N</code> 里，不跟主面板混在一起。'
       + '删掉一枚副本时，它那块面板的配置和那个目录会一起丢进回收站（能捞回）。',
     ]],
-    ['五、拖进来的东西去哪了', [
+    ['拖进来的东西去哪了', [
       '松手后先问一句「复制」还是「移动」，点菜单外面或按 Esc 就是不放进来了。',
       '选<b>复制</b>：只记路径，原件原地不动。',
       '选<b>移动</b>：原件搬进程序目录（快捷方式进 shortcuts，板子里的进 board），并且记住它原来在哪。'
@@ -1750,20 +1926,20 @@ function helpSections() {
       '想拿回去：把这一格<b>拖出面板</b>，拖到桌面或任何文件夹都行，面板里这一格随之撤掉；当初是「移动」搬进来的，右键还有「还回原来的位置」。',
       '同一路径只留一份，重复拖不会出两份。',
     ]],
-    ['六、配置面板怎么用', [
+    ['配置面板怎么用', [
       '最上面一排圆角 tab：「任务栏按钮」加每块板各一格，最右是「＋ 添加桌面窗口」。',
       '改哪一项，桌面上的面板 / 板子 / 任务栏小方块<b>立刻就变</b>（即时预览）；点「确定」才保存，点「取消」全部摆回原样。',
       '从某块板的 ⚙ 或右键「这个窗口的设置…」打开时，配置面板会摆到<b>屏幕正中</b>；从托盘打开就摆在鼠标所在屏幕正中。',
       '右上角这个「?」（或按 <k>F1</k>）随时能翻出这一页说明。',
     ]],
-    ['七、开机自启与配置放哪', [
-      '开机自启跟原版一样交给 <code>JeilyService</code> 系统服务：LocalSystem 常驻，每 5 秒看一眼当前登录会话里有没有 <code>JeilyRS.exe</code>，没有就把面板拉起来——开机即起，被管家杀掉也能自己回来。',
+    ['开机自启与配置放哪', [
+      '开机自启跟原版一样交给 <code>JeilyService</code> 系统服务：LocalSystem 常驻，每 5 秒看一眼当前登录会话里有没有 <code>Jeily.exe</code>，没有就把面板拉起来——开机即起，被管家杀掉也能自己回来。',
       '勾上/取消托盘菜单里的「开机自启（系统服务）」会弹一次 UAC（装服务要管理员）。从面板点「退出」时服务在同一开机周期内不会把你再拉起来。',
-      '所有配置都放在程序目录里的 <code>deskbook.dat</code>（就是 JeilyRS.exe 所在的那个文件夹），是<b>加密</b>的，记事本打开只会看到乱码；旁边还有一份同名的 .bak 备份。',
+      '所有配置都放在程序目录里的 <code>deskbook.dat</code>（就是 Jeily.exe 所在的那个文件夹），是<b>加密</b>的，记事本打开只会看到乱码；旁边还有一份同名的 .bak 备份。',
       '程序目录写不进去（例如装在 Program Files 又没给权限）会自动退回 <code>%APPDATA%\\Jeily</code>。',
       '升级、搬机器只要把整个程序目录带走，配置和搬进来的东西都还在。',
     ]],
-    ['八、常见问题', [
+    ['常见问题', [
       '<b>板子拖不进东西？</b>先看是不是钉住了——钉住只拦「拖着板子跑」，不拦拖入；如果是格子满了，会自动加行，加到 30×20 还满才会提示。',
       '<b>图标变成白纸？</b>快捷方式指向的目标被删/改名了，重新拖一份即可。',
       '<b>任务栏那枚位置偏了？</b>用「左右微调」往反方向拉一点，负数是往左。',
@@ -1776,29 +1952,81 @@ function helpSections() {
 function helpCardElement(onClose) {
   const accent = (SKINS[ST.skin] && SKINS[ST.skin].accent) || '#4C8DFF';
   const card = cfgEl('div', 'helpCard');
-  card.appendChild(cfgEl('div', 'helpTitle', '捷易理 · 使用说明'));
+
+  // 头部：logo + 名字。程序里别的地方一律用英文名 Jeily，只有这一页写中文名「捷易理」
+  const hero = cfgEl('div', 'helpHero');
+  // 无边框窗口没有系统标题栏：整条头部当拖动区（点住 logo / 名字 / 版本胶囊都能拖）
+  hero.setAttribute('data-tauri-drag-region', '');
+  const logo = document.createElement('img');
+  logo.className = 'helpLogo';
+  logo.src = 'logo.png';
+  logo.alt = 'Jeily';
+  logo.draggable = false;
+  logo.setAttribute('data-tauri-drag-region', '');
+  hero.appendChild(logo);
+  const heroText = cfgEl('div', 'helpHeroText');
+  heroText.setAttribute('data-tauri-drag-region', '');
+  const nameEl = cfgEl('div', 'helpName', '捷易理');
+  nameEl.setAttribute('data-tauri-drag-region', '');
+  heroText.appendChild(nameEl);
+  const subEl = cfgEl('div', 'helpSub', 'Jeily · 桌面启动面板');
+  subEl.setAttribute('data-tauri-drag-region', '');
+  heroText.appendChild(subEl);
+  const chips = cfgEl('div', 'helpChips');
+  chips.setAttribute('data-tauri-drag-region', '');
+  const verText = (INFO && INFO.versionText) || (ST && ST.versionText) || '';
+  const chip1 = cfgEl('span', 'helpChip', verText);
+  chip1.setAttribute('data-tauri-drag-region', '');
+  chips.appendChild(chip1);
+  const chip2 = cfgEl('span', 'helpChip', 'Windows · Tauri 2');
+  chip2.setAttribute('data-tauri-drag-region', '');
+  chips.appendChild(chip2);
+  heroText.appendChild(chips);
+  hero.appendChild(heroText);
+  card.appendChild(hero);
+
   const body = cfgEl('div', 'helpBody');
-  helpSections().forEach(([head, items]) => {
-    if (head) {
-      const h = cfgEl('div', 'helpH', head);
-      h.style.color = accent;
-      body.appendChild(h);
-    }
+
+  // 开场白单独一块（浅底卡片），先把「这是什么」说清楚，再往下分节
+  const intro = cfgEl('div', 'helpIntro');
+  intro.innerHTML =
+    'Jeily（捷易理）是一个常驻托盘的<b>桌面启动面板</b>：把最常用的快捷方式收进一块面板，'
+    + '再在桌面上留几块<b>桌面窗口</b>（板子），开关都在一两下鼠标之内，桌面本身不用堆满图标。';
+  body.appendChild(intro);
+  const intro2 = cfgEl('div', 'helpIntro sub');
+  intro2.innerHTML =
+    '这个程序是为了<b>复刻「小 Q 书桌」</b>而开发的：桌面图标面板、底下的常驻栏、一按就开合的用法都照着它做；'
+    + '分页、任务栏小方块、配置面板是后来自己补的。';
+  body.appendChild(intro2);
+
+  helpSections().forEach(([head, items], si) => {
+    const sec = cfgEl('div', 'helpSec');
+    const h = cfgEl('div', 'helpSecHead');
+    const num = cfgEl('span', 'helpNum', String(si + 1));
+    num.style.background = accent;
+    h.appendChild(num);
+    h.appendChild(document.createTextNode(head));
+    sec.appendChild(h);
     items.forEach((it) => {
       const p = cfgEl('div', 'helpP');
       // 只认我们自己写进去的 <b> <k> <code>，其余一律按文字显示
       p.innerHTML = it.replace(/<k>/g, '<span class="helpK" style="color:' + accent + '">')
         .replace(/<\/k>/g, '</span>');
-      body.appendChild(p);
+      sec.appendChild(p);
     });
+    body.appendChild(sec);
   });
-  body.appendChild(cfgEl('div', 'helpVer',
-    '当前版本 ' + ((INFO && INFO.versionText) || '') + '　　这份说明跟着程序走；看完按 Esc 或点下面「知道了」关闭。'));
+
   card.appendChild(body);
-  const close = cfgEl('button', 'cfgBtn', '知道了');
-  close.style.cssText = 'margin:12px auto 0 auto;align-self:center;min-width:88px';
+
+  const foot = cfgEl('div', 'helpFoot');
+  foot.appendChild(cfgEl('div', 'helpVer',
+    '当前版本 ' + verText + '　　这份说明跟着程序走；看完按 Esc 或点「知道了」关闭。'));
+  const close = cfgEl('button', 'cfgBtn primary', '知道了');
+  close.style.cssText = 'min-width:92px;height:32px;flex:0 0 auto';
   close.onclick = onClose;
-  card.appendChild(close);
+  foot.appendChild(close);
+  card.appendChild(foot);
   return card;
 }
 
@@ -1829,19 +2057,25 @@ async function helpBoot() {
   ST = await invoke('panel_view');
   applySkin();
   INFO = await invoke('app_info');
-  const card = helpCardElement(() => {
-    try {
-      window.__TAURI__.window.getCurrentWindow().hide();
-    } catch (e) { /* 忽略 */ }
-  });
-  card.classList.add('helpCardFull');
-  document.body.appendChild(card);
-  window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
+  // 关窗一律走后端 help_close：前端直接 getCurrentWindow().hide() 在这台机器上
+  // 有时静默不生效（点了「知道了」窗口纹丝不动），所以只当兜底
+  const closeMe = () => {
+    invoke('help_close').catch(() => {
       try {
         window.__TAURI__.window.getCurrentWindow().hide();
-      } catch (err) { /* 忽略 */ }
-    }
+      } catch (e) { /* 忽略 */ }
+    });
+  };
+  const card = helpCardElement(closeMe);
+  card.classList.add('helpCardFull');
+  // 直接上内联样式：.helpCard 那套「680px 浮层卡」的尺寸在独立窗口里跟 CSS 层叠打架，
+  // 内联优先级最高，窗户多大卡片就多大
+  card.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;'
+    + 'max-width:none;max-height:none;margin:0;box-sizing:border-box;';
+  document.body.appendChild(card);
+  window.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') closeMe();
   });
 }
 
@@ -1853,19 +2087,28 @@ function cfgEl(tag, cls, text) {
 }
 
 /* 一行设置：左标签 132、右控件；说明落在右列下一行。
-   说明元素挂在 box.hintEl 上 —— 有些设置项（在任务栏上显示）要随选项改那一行字。 */
-function cfgSetting(page, title, ctrl, hint) {
+   说明元素挂在 box.hintEl 上 —— 有些设置项（在任务栏上显示）要随选项改那一行字。
+   给了第 5 个参数 parent 时，这一项不进 page 而是装成 `.cfgCell` 塞进那个容器
+   （「桌面窗口」页把六条滑块排成三行两列就靠这个）。 */
+function cfgSetting(page, title, ctrl, hint, parent) {
   const row = cfgEl('div', 'cfgRow');
   row.appendChild(cfgEl('label', 'cfgField', title));
   const box = cfgEl('div', 'cfgCtrl');
   box.appendChild(ctrl);
   row.appendChild(box);
-  page.appendChild(row);
+  let holder = page;
+  if (parent) {
+    holder = cfgEl('div', 'cfgCell');
+    holder.appendChild(row);
+  } else {
+    page.appendChild(row);
+  }
   if (hint) {
     const h = cfgEl('div', 'cfgHint', hint);
-    page.appendChild(h);
+    holder.appendChild(h);
     box.hintEl = h;
   }
+  if (parent) parent.appendChild(holder);
   return box;
 }
 
@@ -1909,7 +2152,7 @@ function cfgSlider(page, title, hint, min, max, value, unit, onPick, opts) {
   }
   wrap.appendChild(val);
   if (opts.tail) wrap.appendChild(opts.tail);
-  cfgSetting(page, title, wrap, hint);
+  cfgSetting(page, title, wrap, hint, opts.parent);
   return { input, val };
 }
 
@@ -1934,7 +2177,7 @@ function renderCfgWin(board, index) {
     openSheet(CFG_TOP);
   };
   cfgSetting(page, '窗口名字', name,
-    '这一个名字只用在这块板的标题栏上，跟面板、别的桌面窗口都不串。');
+    '只用在这块板的标题栏上，跟面板、别的桌面窗口不串。');
 
   // 标题栏与位置
   const checks = cfgEl('div', 'cfgChecks');
@@ -1951,27 +2194,33 @@ function renderCfgWin(board, index) {
   mkCheck('显示标题栏', board.titleBar, 'title_bar');
   mkCheck('固定位置（拖不动）', board.locked, 'locked');
   cfgSetting(page, '标题栏与位置', checks,
-    '藏起标题栏就只剩一块板（右键板子空白处能再叫出来）；勾了「固定位置」就拖不走，省得碰一下就跑。');
+    '藏起标题栏就只剩一块板（右键空白处能叫回来）；勾「固定位置」就拖不走。');
 
-  cfgSlider(page, '图标大小', '拖一下板子里的图标就跟着变大变小。',
-    28, 96, board.icon, ' px', (v) => cfgSetBoard(index, 'icon', v), { wide: true });
+  // 六条滑块排成三行两列（图标大小/每行几格、能放几行/列距、行距/透明度），
+  // 免得一页被拉得老长要滚半天
+  const grid = cfgEl('div', 'cfgGrid');
+  page.appendChild(grid);
+  const g = { wide: true, parent: grid };
 
-  cfgSlider(page, '每行几格', '格子多，板子就宽；一般 3～5 格正好，最多 30 格。',
-    1, 30, board.cols, ' 格', (v) => cfgSetBoard(index, 'cols', v), { wide: true });
+  cfgSlider(grid, '图标大小', '拖一下，板子里的图标跟着变大变小。',
+    28, 96, board.icon, ' px', (v) => cfgSetBoard(index, 'icon', v), g);
 
-  cfgSlider(page, '能放几行', '行数只影响板子高度；最多 20 行，放满了再往里拖会自动挤进后面的格子。',
-    1, 20, board.rows, ' 行', (v) => cfgSetBoard(index, 'rows', v), { wide: true });
+  cfgSlider(grid, '每行几格', '格子多板子就宽；一般 3～5 格，最多 30 格。',
+    1, 30, board.cols, ' 格', (v) => cfgSetBoard(index, 'cols', v), g);
 
-  cfgSlider(page, '列距', '左右两格之间空多少；拉小点格子挨得紧，板子也跟着变窄。',
-    0, 30, board.gapX, ' px', (v) => cfgSetBoard(index, 'gap_x', v), { wide: true });
+  cfgSlider(grid, '能放几行', '只影响板子高度；最多 20 行，满了往里拖会自动往后挤。',
+    1, 20, board.rows, ' 行', (v) => cfgSetBoard(index, 'rows', v), g);
 
-  cfgSlider(page, '行距', '上下两行之间空多少；跟列距一样，改了板子尺寸立刻跟着变。',
-    0, 30, board.gapY, ' px', (v) => cfgSetBoard(index, 'gap_y', v), { wide: true });
+  cfgSlider(grid, '列距', '左右两格之间空多少；拉小点格子挨得紧。',
+    0, 30, board.gapX, ' px', (v) => cfgSetBoard(index, 'gap_x', v), g);
 
-  cfgSlider(page, '透明度',
-    '只让这块板的底子变透，图标和名字始终是实的；能一路拉到 0%（底子全透，只剩图标和名字），板子本身还照常能点、能拖东西进去。',
+  cfgSlider(grid, '行距', '上下两行之间空多少；改了板子尺寸立刻跟着变。',
+    0, 30, board.gapY, ' px', (v) => cfgSetBoard(index, 'gap_y', v), g);
+
+  cfgSlider(grid, '透明度',
+    '只让底子变透，图标和名字始终是实的；拉到 0%（只剩图标和名字）也照样能点、能拖东西。',
     0, 100, Math.round(Number(board.opacity) * 100), '%',
-    (v) => cfgSetBoard(index, 'opacity', v / 100), { wide: true });
+    (v) => cfgSetBoard(index, 'opacity', v / 100), g);
 
   // 里面的东西：列表 112 高 + 四个按钮
   const holder = cfgEl('div', 'cfgCtrlWrap');
@@ -2364,7 +2613,7 @@ function renderCfgPins(pv) {
   const paintShell = (on) => {
     shellLbl.textContent = on
       ? '已装好：右键文件或文件夹就能看到那两行'
-      : '没装：现在右键菜单里没有捷易理';
+      : '没装：现在右键菜单里没有 Jeily';
     shellBtn.textContent = on ? '移除右键菜单' : '创建右键菜单';
   };
   invoke('shell_menu_state').then((s) => paintShell(s && s.installed)).catch(() => paintShell(false));
@@ -2377,7 +2626,7 @@ function renderCfgPins(pv) {
   shellRow.appendChild(shellBtn);
   shellRow.appendChild(shellLbl);
   cfgSetting(page, '资源管理器右键菜单', shellRow,
-    '点一下就装好：在文件 / 文件夹上右键会多出「复制到捷易理 ▸ 页名」「移动到捷易理 ▸ 页名」'
+    '点一下就装好：在文件 / 文件夹上右键会多出「复制到 Jeily ▸ 页名」「移动到 Jeily ▸ 页名」'
     + '两行，可以一次选多个一起送进去；子菜单里的页名跟面板标签页同步，不想用了再点一次就撤掉。');
 
   wrap.appendChild(page);
@@ -2484,19 +2733,26 @@ async function openSheet(top) {
   }
 }
 
-/* 配置窗尺寸照 prefs.py：宽固定 900（卡片，外面 12px 透明边 → 窗口 924）；
-   高 = 「最高的那一页」+ chrome。原版 QStackedWidget 的 sizeHint 取所有页里最大的一条，
-   实测窗口就是 900×1002，切到矮页也不缩（内容靠上、按钮贴底、下面留白）。
-   所以这里不按当前页收，直接顶到 1002，页再高就跟着长。 */
+/* 配置窗尺寸照 prefs.py：宽固定 900（卡片，外面 12px 透明边 → 窗口 924）。
+   原版 QStackedWidget 的 sizeHint 取所有页里最大的一条，所以窗口一直顶到 900×1002。
+   这里改成按「当前这一页的自然高度」收 —— 页短窗口就矮，页长（任务栏按钮）才长，
+   夹在 600～1026 之间（1026 = 原版卡片 1002 + 上下各 12 透明边）。
+   量自然高度要先把卡片的 100vh 和内容区的 flex:1 临时放开，否则量到的永远是窗口高度。 */
 function fitCfgWindow() {
   if (!CFG_MODE) return;
   const card = document.querySelector('.sheetCard');
   const body = $('sheetBody');
   if (!card || !body) return;
-  const cardBox = card.getBoundingClientRect();
-  const bodyBox = body.getBoundingClientRect();
-  const pageNeed = Math.ceil(cardBox.height - bodyBox.height + body.scrollHeight);
-  const h = Math.max(1026, pageNeed + 24);   // 1026 = 原版卡片 1002 + 上下各 12 透明边
+  const prevCard = card.style.height;
+  const prevBody = body.style.cssText;
+  card.style.height = 'auto';
+  body.style.flex = '0 0 auto';
+  body.style.minHeight = '0';
+  body.style.overflow = 'visible';
+  const natural = Math.ceil(card.getBoundingClientRect().height);
+  card.style.height = prevCard;
+  body.style.cssText = prevBody;
+  const h = Math.min(1026, Math.max(600, natural + 24));
   invoke('cfg_fit', { width: 924, height: h }).catch(() => {});
 }
 
@@ -2921,7 +3177,7 @@ async function bCellMenu(ev, cell) {
   const out = [{ label: '打开', fn: () => invoke('launch', { path: it.path, admin: false }) }];
   (verbs || []).forEach((v) => out.push({
     label: v.label,
-    fn: () => invoke('item_run_verb', { path: it.path, verb: v.verb }),
+    fn: () => invoke('item_run_verb', { path: it.path, verb: v.verb }).then(() => afterShellVerb()),
   }));
   if (!shell) out.push({ label: '打开所在位置', fn: () => invoke('reveal', { path: it.path }) });
   out.push({ sep: true });
@@ -3361,6 +3617,15 @@ async function boardBoot() {
     invoke('log_debug', { text: 'BLAYOUT ' + (err && err.message) }).catch(() => {});
   }
   try {
+    // 原生接管那条拖放：虚拟项（此电脑 / 网络 / 控制面板）也能拖进板子
+    await T.event.listen('native-drop', async (e) => {
+      const paths = (e.payload && e.payload.paths) || [];
+      if (paths.length) await bDropPaths(paths);
+    });
+  } catch (err) {
+    invoke('log_debug', { text: 'BNDROP ' + (err && err.message) }).catch(() => {});
+  }
+  try {
     const wv = T.webview.getCurrentWebview();
     await wv.onDragDropEvent(async (e) => {
       const p = e.payload || {};
@@ -3504,6 +3769,7 @@ const GEAR_MODE = WIN_LABEL === 'gear'
   || new URLSearchParams(location.search).has('gear')
   || String(location.hash || '').includes('gear');
 const HELP_MODE = WIN_LABEL === 'help';
+const PICK_MODE = WIN_LABEL === 'pick';
 const GRID_MODE = WIN_LABEL === 'gridpreview';
 /* 「捷易理 · 配置」是独立窗口（label=cfg）：里面只画那张表，不画主面板。
    原版 PrefsDialog 就是这么个独立 QDialog —— 面板不跟着挪、卡片外也不铺黑罩。 */
@@ -3515,7 +3781,10 @@ async function cfgBoot() {
   ST = await invoke('panel_view');
   applySkin();
   INFO = await invoke('app_info');
-  wireDrag(document.querySelector('.cfgTitleRow'));
+  // 标题行按住就能拖（原版是系统标题栏在拖）。这里必须传只排按钮/输入的 DRAG_SKIP：
+  // 默认 WIN_DRAG_SKIP 里含 '#sheet'，而标题行本身就在 #sheet 里面，closest('#sheet') 一命中
+  // 就整条排除掉，等于永远拖不动。
+  wireDrag(document.querySelector('.cfgTitleRow'), DRAG_SKIP);
 
   $('cfgOk').onclick = () => cfgClose(true);
   $('cfgCancel').onclick = () => cfgClose(false);
@@ -3944,6 +4213,102 @@ window.uiSelfTest = async function () {
   }
 };
 
+/* ---------------------------------------------------------------- 壳项图标盯梢
+   照原版 DeskBook._watch_shell_icons：回收站这类壳项的图会跟着状态变（清空 → 空桶），
+   面板自己不知道，所以每 3 秒对一次 DefaultIcon 签名，变了就原地换图，
+   不整盘重载（不动选中、不动当前页）。签名由后端 shell_icon_sig 算。 */
+const SHELL_SIG = new Map();
+
+function shellPathsHere() {
+  const out = new Set();
+  try {
+    if (typeof ST === 'object' && ST) {
+      (ST.items || []).forEach((i) => out.add(i.path));
+      (ST.dock || []).forEach((i) => out.add(i.path));
+    }
+  } catch (e) { /* 板子窗口里没有 ST */ }
+  try {
+    if (typeof BV === 'object' && BV) (BV.items || []).forEach((i) => out.add(i.path));
+  } catch (e) { /* 主面板窗口里没有 BV */ }
+  return [...out].filter((p) => typeof p === 'string' && p.startsWith('::'));
+}
+
+function customIconOf(path) {
+  const list = (typeof ST === 'object' && ST ? [...(ST.items || []), ...(ST.dock || [])] : []);
+  const it = list.find((x) => x.path === path);
+  if (it && it.icon) return true; // 换过自定义图标的，不动它
+  return false;
+}
+
+async function refreshShellIcon(path) {
+  if (customIconOf(path)) return;
+  ICONS.delete(path);
+  BICONS.delete(path);
+  document.querySelectorAll('.cell').forEach((el) => {
+    if (el.dataset.path !== path || !el.isConnected) return;
+    loadIcon(path).then((url) => {
+      const pic = el.querySelector('.pic');
+      if (!pic || !el.isConnected) return;
+      pic.innerHTML = '';
+      if (url) {
+        const img = document.createElement('img');
+        img.src = url;
+        img.style.width = '100%';
+        img.style.height = '100%';
+        pic.appendChild(img);
+      } else {
+        const t = document.createElement('div');
+        t.className = 'todo';
+        pic.appendChild(t);
+      }
+    });
+  });
+  document.querySelectorAll('.bcell').forEach((cell) => {
+    if (cell.dataset.path !== path || !cell.isConnected) return;
+    bLoadIcon(path).then((url) => {
+      if (!url || !cell.isConnected) return;
+      const img = cell.querySelector('img');
+      if (img) {
+        img.src = url;
+        return;
+      }
+      const ph = cell.querySelector('.bph');
+      if (ph) ph.remove();
+      const ni = document.createElement('img');
+      ni.draggable = false;
+      ni.alt = '';
+      ni.src = url;
+      cell.insertBefore(ni, cell.firstChild);
+    });
+  });
+}
+
+async function watchShellIcons() {
+  for (const p of shellPathsHere()) {
+    let sig = '';
+    try {
+      sig = await invoke('shell_icon_sig', { path: p });
+    } catch (e) {
+      continue;
+    }
+    const old = SHELL_SIG.get(p);
+    SHELL_SIG.set(p, sig);
+    if (old === undefined || old === sig) continue;
+    await refreshShellIcon(p);
+  }
+}
+
+/* 点了「清空回收站 / 全部还原」之后立刻查一次（脚本写完 DefaultIcon 要一点时间），
+   过 2.5 秒再补一次，不指望 3 秒定时器那一下正好赶上。 */
+function afterShellVerb() {
+  setTimeout(() => { watchShellIcons().catch(() => {}); }, 700);
+  setTimeout(() => { watchShellIcons().catch(() => {}); }, 3200);
+}
+
+if (!TRAY_MODE && !GEAR_MODE && !HELP_MODE && !PICK_MODE) {
+  setInterval(() => { watchShellIcons().catch(() => {}); }, 3000);
+}
+
 if (TRAY_MODE) {
   trayMenuBoot().catch((e) => {
     document.body.innerHTML = `<pre style="color:#f88;padding:12px;font-size:11px">菜单启动失败：${e}</pre>`;
@@ -3961,6 +4326,10 @@ if (TRAY_MODE) {
 } else if (HELP_MODE) {
   helpBoot().catch((e) => {
     document.body.innerHTML = `<pre style="color:#f88;padding:12px;font-size:11px">说明窗口启动失败：${e}</pre>`;
+  });
+} else if (PICK_MODE) {
+  pickBoot().catch((e) => {
+    document.body.innerHTML = `<pre style="color:#f88;padding:12px;font-size:11px">挑选窗口启动失败：${e}</pre>`;
   });
 } else if (BOARD_INDEX === null) {
   boot().catch((e) => {

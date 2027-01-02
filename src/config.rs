@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-pub const APP_NAME: &str = "捷易理";
+/// 对外用的名字一律英文（托盘提示、窗口标题、右键菜单、配置页文案都拿它）；
+/// 中文名「捷易理」只在帮助页里当译名出现。
+pub const APP_NAME: &str = "Jeily";
+pub const APP_NAME_CN: &str = "捷易理";
 pub const APP_VERSION: &str = "2.0.0";
 pub const APP_BUILD: &str = "2027-01-01";
 pub const CONFIG_NAME: &str = "deskbook.dat";

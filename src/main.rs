@@ -8,10 +8,14 @@ use serde_json::{json, Value};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Listener, Manager, WindowEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT};
-use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetMessageW, SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, WM_HOTKEY,
+};
 
 use jeily_rs::board;
 use jeily_rs::config;
+use jeily_rs::dnd;
 use jeily_rs::icons;
 use jeily_rs::panels;
 use jeily_rs::pins;
@@ -21,6 +25,24 @@ use jeily_rs::taskbar_pin;
 use jeily_rs::Book;
 
 use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+/// 拖放目标句柄：按窗口标签存着，重开窗口时替换旧的（旧的 Drop 会自己撤销）。
+/// OLE 的 drop target 只能在装它的那个线程用，所以放 thread_local（不是 Send）。
+thread_local! {
+    static DNDS: std::cell::RefCell<Vec<(String, dnd::Installed)>> = std::cell::RefCell::new(Vec::new());
+}
+
+fn dnd_attach(app: &AppHandle, win: &tauri::WebviewWindow) {
+    let Some(inst) = dnd::install(app.clone(), win) else {
+        return;
+    };
+    let label = win.label().to_string();
+    DNDS.with(|s| {
+        let mut list = s.borrow_mut();
+        list.retain(|(l, _)| l != &label);
+        list.push((label, inst));
+    });
+}
 
 struct App {
     book: Mutex<Book>,
@@ -82,6 +104,135 @@ fn panel_view(app: AppHandle) -> Value {
 #[tauri::command]
 fn item_icon(path: String) -> Option<String> {
     icons::icon_data_url(&path)
+}
+
+/// 壳项（回收站这类）图标的签名，前端每 3 秒比一次，变了就原地换图。
+#[tauri::command]
+fn shell_icon_sig(path: String) -> String {
+    icons::shell_icon_sig(&path)
+}
+
+/// 桌面那个虚拟图标显示 / 隐藏（右键「桌面图标 → 放回桌面：X」）。
+#[tauri::command]
+fn desk_icon_set(clsid: String, visible: bool) -> bool {
+    shellops::set_desk_icon(&clsid, visible)
+}
+
+#[tauri::command]
+fn open_desktop() -> bool {
+    shellops::open_desktop()
+}
+
+/// 「从桌面挑几个」：原版是独立的 QDialog（420x460），能比面板本身还大。
+/// 塞在面板 webview 里只能跟面板一样高、被挤成一条缝，所以照配置窗口那样单开一个原生窗口。
+fn build_pick_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    let w = WebviewWindowBuilder::new(app, "pick", WebviewUrl::App("index.html".into()))
+        .title("从桌面挑几个")
+        .inner_size(420.0, 460.0)
+        .min_inner_size(360.0, 320.0)
+        .resizable(true)
+        .always_on_top(true)
+        .visible(false)
+        .focused(false)
+        .build()
+        .ok()?;
+    // 点右上角 X：只是收起来，别真销毁（下次还要用），顺手把面板的 hold 放开
+    let ww = w.clone();
+    w.on_window_event(move |ev| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
+            api.prevent_close();
+            let _ = ww.hide();
+            set_hold(false);
+        }
+    });
+    Some(w)
+}
+
+#[tauri::command]
+fn pick_open(app: AppHandle) {
+    set_hold(true);
+    mark_panel_shown();
+    if let Some(w) = app.get_webview_window("pick") {
+        let _ = w.show();
+        center_cfg(&w);
+        let _ = w.set_focus();
+        let a = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let _ = a.emit_to("pick", "open-pick", json!({}));
+        });
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Some(w) = build_pick_window(&app) {
+            std::thread::sleep(std::time::Duration::from_millis(160));
+            let _ = w.show();
+            center_cfg(&w);
+            let _ = w.set_focus();
+            let a = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                let _ = a.emit_to("pick", "open-pick", json!({}));
+            });
+        }
+    });
+}
+
+#[tauri::command]
+fn pick_close(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("pick") {
+        let _ = w.hide();
+    }
+    set_hold(false);
+}
+
+/// 挑好了：按 copy 收进面板，然后让主面板当场刷新
+#[tauri::command]
+fn pick_commit(app: AppHandle, paths: Vec<String>) -> Value {
+    let out = {
+        let state = app.state::<App>();
+        let mut book = state.book();
+        let added = book.add_paths(&paths, "copy");
+        book.save();
+        let mut out = book.view();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("added".into(), json!(added));
+        }
+        out
+    };
+    let _ = app.emit("panel-refresh", json!({}));
+    if let Some(w) = app.get_webview_window("pick") {
+        let _ = w.hide();
+    }
+    set_hold(false);
+    out
+}
+
+/// 「从桌面挑几个…」的候选清单
+#[tauri::command]
+fn desktop_candidates(app: AppHandle) -> Vec<Value> {
+    let state = app.state::<App>();
+    let book = state.book();
+    let out = book.desktop_candidates();
+    out
+}
+
+/// 把「从面板移出」过的都放回来（落在当前页）
+#[tauri::command]
+fn restore_hidden(app: AppHandle, page: usize) -> usize {
+    let state = app.state::<App>();
+    let mut book = state.book();
+    let n = book.restore_all(page);
+    n
+}
+
+/// 清理 shortcuts 里没人用的快捷方式
+#[tauri::command]
+fn sweep_shortcuts(app: AppHandle) -> usize {
+    let state = app.state::<App>();
+    let book = state.book();
+    let n = book.sweep_shortcuts();
+    n
 }
 
 /// 「换个图标」挑的 .ico/.png 按像素取出，给前端当 data URL 用。
@@ -153,7 +304,11 @@ fn add_page(app: AppHandle) -> Value {
     let mut book = state.book();
     book.add_page();
     book.save();
-    book.view()
+    let v = book.view();
+    drop(book);
+    // 页名/页序一变，资源管理器里「复制到 Jeily / 移动到 Jeily」的子菜单就得跟着重写
+    let _ = sync_shell_menu(&config::data_dir());
+    v
 }
 
 #[tauri::command]
@@ -162,7 +317,10 @@ fn remove_page(app: AppHandle, index: usize) -> Result<Value, String> {
     let mut book = state.book();
     book.remove_page(index)?;
     book.save();
-    Ok(book.view())
+    let v = book.view();
+    drop(book);
+    let _ = sync_shell_menu(&config::data_dir());
+    Ok(v)
 }
 
 #[tauri::command]
@@ -171,7 +329,10 @@ fn rename_page(app: AppHandle, index: usize, name: String) -> Value {
     let mut book = state.book();
     book.rename_page(index, &name);
     book.save();
-    book.view()
+    let v = book.view();
+    drop(book);
+    let _ = sync_shell_menu(&config::data_dir());
+    v
 }
 
 #[tauri::command]
@@ -232,7 +393,11 @@ fn move_page(app: AppHandle, src: usize, dst: usize) -> Value {
     let mut book = state.book();
     book.move_page(src, dst);
     book.save();
-    book.view()
+    let v = book.view();
+    drop(book);
+    // 拖动页签改了顺序：资源管理器右键「复制到 / 移动到 Jeily」的子菜单顺序要跟着重排
+    let _ = sync_shell_menu(&config::data_dir());
+    v
 }
 
 #[tauri::command]
@@ -460,7 +625,7 @@ fn grid_preview(app: AppHandle, cols: i64, rows: i64, side: String, color: Strin
             "gridpreview",
             WebviewUrl::App("index.html".into()),
         )
-        .title("捷易理行列预览")
+        .title("Jeily · 行列预览")
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -684,14 +849,16 @@ fn open_board(app: &AppHandle, index: usize) {
         &label,
         WebviewUrl::App("index.html".into()),
     )
-    .title("捷易理")
+    .title("Jeily")
     .inner_size(w, h)
     .min_inner_size(120.0, 80.0)
     .decorations(false)
     .transparent(true)
     .shadow(false)
     .skip_taskbar(true)
-    .always_on_top(true)
+    // 原版桌面窗口不置顶（desktwin.py 的 flags 只有 Tool|FramelessWindowHint|NoDropShadowWindowHint），
+    // 这里原来多写了 always_on_top(true)，结果板子一直压在别的窗口上面挡路。
+    .always_on_top(false)
     .resizable(true)
     .visible(false)
     .build();
@@ -701,6 +868,8 @@ fn open_board(app: &AppHandle, index: usize) {
                 let _ = win.set_position(tauri::LogicalPosition::new(x, y));
             }
             let _ = win.show();
+            // 板子也要能接虚拟项（此电脑/网络/控制面板）拖进来
+            dnd_attach(&app.clone(), &win);
         }
         Err(e) => {
             let log = std::env::temp_dir().join("jeily_rs_board.log");
@@ -882,15 +1051,125 @@ fn set_help_focused(on: bool) {
     *HELP_FOCUSED.lock().unwrap() = on;
 }
 
-fn help_focused_once() -> bool {
-    *HELP_FOCUSED.lock().unwrap()
-}
-
 /// 「?」使用说明：跟原程序一样是另开一个对话框窗口（640 × 屏高），不是塞在主面板里。
 #[tauri::command]
 fn open_help(app: AppHandle) {
     let handle = app.clone();
     std::thread::spawn(move || open_help_now(handle));
+}
+
+/// 原版 `PrefsDialog` 是 `exec()` 的模态框，配置窗因此一直压在最上面（Tauri 里靠
+/// `always_on_top` 顶着主面板）。说明窗口是它的模态子框，得压在它**上面**：
+/// 打开说明时把配置窗那层置顶先摘掉，再把说明窗插到配置窗紧上头；说明关了把置顶戴回去。
+/// 这样说明窗不会被配置窗盖住，也不会像常驻置顶那样挡住别人的程序。
+fn win_topmost(win: &tauri::WebviewWindow, on: bool) {
+    if let Ok(h) = win.hwnd() {
+        unsafe {
+            let _ = SetWindowPos(
+                h,
+                Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// 把窗口提到**普通窗口层**的最上面：先置顶再立刻摘掉置顶。
+/// 结果不是常驻 topmost（不会压在别人的程序上让人点不到），但在同一层里排最前。
+fn raise_window(win: &tauri::WebviewWindow) {
+    if let Ok(h) = win.hwnd() {
+        unsafe {
+            let _ = SetWindowPos(
+                h,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let _ = SetWindowPos(
+                h,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+fn help_sink_cfg(app: &AppHandle) {
+    if let Some(c) = app.get_webview_window("cfg") {
+        if c.is_visible().unwrap_or(false) {
+            win_topmost(&c, false);
+        }
+    }
+}
+
+/// 把说明窗提到最前（配置窗上也一样）。`hWndInsertAfter` 指的是「插到谁后面」，
+/// 直接传配置窗反而会排到它下面，所以走「先置顶再摘置顶」这条老路：
+/// 结果是说明窗落在普通窗口层的最上面，配置窗在它下面，别家程序照样能盖住它们。
+fn help_above_cfg(app: &AppHandle) {
+    let Some(h) = app.get_webview_window("help") else {
+        return;
+    };
+    let cfg_visible = app
+        .get_webview_window("cfg")
+        .map(|c| c.is_visible().unwrap_or(false))
+        .unwrap_or(false);
+    if !cfg_visible {
+        return;
+    }
+    if let Ok(hh) = h.hwnd() {
+        unsafe {
+            let _ = SetWindowPos(
+                hh,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let _ = SetWindowPos(
+                hh,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+fn help_restore_cfg(app: &AppHandle) {
+    if let Some(c) = app.get_webview_window("cfg") {
+        if c.is_visible().unwrap_or(false) {
+            // 配置窗不再常驻置顶，这里也只把它顶回普通层最上，别又变成压别人程序的浮层
+            raise_window(&c);
+            let _ = c.set_focus();
+        }
+    }
+}
+
+/// 关说明窗口：后端来做（前端那次 hide 经 WebView2 偶发不生效，用户点了「知道了」没反应）。
+#[tauri::command]
+fn help_close(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("help") {
+        let _ = w.hide();
+    }
+    help_restore_cfg(&app);
+    set_help_focused(false);
+    set_hold(false);
 }
 
 fn open_help_now(app: AppHandle) {
@@ -899,6 +1178,8 @@ fn open_help_now(app: AppHandle) {
     set_help_focused(false);
     if let Some(w) = app.get_webview_window("help") {
         let _ = w.show();
+        help_sink_cfg(&app);
+        help_above_cfg(&app);
         let _ = w.set_focus();
         return;
     }
@@ -907,17 +1188,21 @@ fn open_help_now(app: AppHandle) {
         .and_then(|p| p.scale_factor().ok())
         .unwrap_or(1.0);
     // 屏幕逻辑高扣掉任务栏再留点余量；不足 640 就按屏高走
-    let avail = (screen_h_logical(scale) - 80.0).clamp(420.0, 700.0);
+    let avail = (screen_h_logical(scale) - 140.0).clamp(420.0, 660.0);
     dbg_show(&format!("open_help: scale={} avail={}", scale, avail));
     let built = WebviewWindowBuilder::new(&app, "help", WebviewUrl::App("index.html".into()))
-        .title("捷易理 · 使用说明")
-        .inner_size(640.0, avail)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .skip_taskbar(true)
-        .always_on_top(true)
-        .resizable(false)
+        .title("Jeily · 使用说明")
+        // 原版 `build_help_dialog`：resize(780, 680)、最小 680×560
+        .inner_size(780.0, avail.clamp(560.0, 680.0))
+        // 老老实实用系统标题栏：无边框 + 透明的大窗口在这套 WebView2 上会变成「看不见
+        // 又点不到下面任何东西」的一层膜，用户只能靠杀进程脱身。系统边框自带 ×、拖动、
+        // Alt+F4，也不会透出下面的窗口。
+        .decorations(true)
+        .transparent(false)
+        .shadow(true)
+        .skip_taskbar(false)
+        .resizable(true)
+        .min_inner_size(680.0, 560.0)
         .visible(false)
         .build();
     match built {
@@ -925,6 +1210,8 @@ fn open_help_now(app: AppHandle) {
             dbg_show("open_help: built ok");
             let _ = w.center();
             let _ = w.show();
+            help_sink_cfg(&app);
+            help_above_cfg(&app);
             let _ = w.set_focus();
             dbg_show(&format!("open_help: shown visible={:?}", w.is_visible()));
         }
@@ -1052,7 +1339,7 @@ fn open_gear_now(app: AppHandle, ax: Option<f64>, ay: Option<f64>) {
         "gear",
         WebviewUrl::App("index.html".into()),
     )
-    .title("捷易理菜单")
+    .title("Jeily 菜单")
     .decorations(false)
     .transparent(true)
     .shadow(false)
@@ -1201,12 +1488,14 @@ fn center_cfg(win: &tauri::WebviewWindow) {
 
 fn build_cfg_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     WebviewWindowBuilder::new(app, "cfg", WebviewUrl::App("index.html".into()))
-        .title("捷易理 · 配置")
+        .title("Jeily · 配置")
         .decorations(false)
         .transparent(true)
         .shadow(false)
         .skip_taskbar(true)
-        .always_on_top(true)
+        // 不能常驻置顶：这块有 900 多宽，一置顶就把下面别的程序（比如奇奇邮的侧栏）
+        // 整片压住，用户点哪儿都点不动。压在面板上面改用「临时摘面板置顶 + raise_window」。
+        .always_on_top(false)
         .resizable(false)
         .visible(false)
         .focused(false)
@@ -1223,6 +1512,16 @@ fn open_cfg_now(app: AppHandle, top: i32) {
     mark_panel_shown();
     if let Some(w) = app.get_webview_window("cfg") {
         let _ = w.show();
+        // 配置窗不常驻置顶（置顶会压住下面别的程序，比如奇奇邮的侧栏整片点不到）。
+        // 它要压在面板上面，所以先把主面板的置顶临时摘掉，再把配置窗提到普通层最上面；
+        // 关配置窗时由 cfg_close 把面板的置顶戴回去。
+        if let Some(p) = app.get_webview_window("panel") {
+            win_topmost(&p, false);
+        }
+        win_topmost(&w, false);
+        raise_window(&w);
+        // 说明窗还开着就别让它被压下去（原版是模态框，父窗一直在子框底下）
+        help_above_cfg(&app);
         // 每次弹都摆回正中（原版每次都是新建 QDialog、摆到屏正中）
         center_cfg(&w);
         let _ = w.set_focus();
@@ -1245,8 +1544,14 @@ fn open_cfg_now(app: AppHandle, top: i32) {
                 // 页面起来前先亮窗口（透明底 + 卡片自己收紧），免得用户以为没反应
                 std::thread::sleep(std::time::Duration::from_millis(160));
                 let _ = w.show();
-                let _ = w.set_focus();
+                // 同 open 分支：面板置顶临时摘掉，配置窗只在普通层里排最前
+                if let Some(p) = a.get_webview_window("panel") {
+                    win_topmost(&p, false);
+                }
+                win_topmost(&w, false);
+                raise_window(&w);
                 center_cfg(&w);
+                let _ = w.set_focus();
                 std::thread::sleep(std::time::Duration::from_millis(120));
                 let _ = a.emit_to("cfg", "open-cfg", json!({ "top": first }));
             });
@@ -1323,6 +1628,8 @@ fn cfg_close(app: AppHandle) {
     set_hold(false);
     let _ = app.emit("panel-refresh", json!({}));
     if let Some(p) = app.get_webview_window("panel") {
+        // 配置窗开着的时候把面板的置顶临时摘了，关掉时戴回去（面板本来就该一直在最前）
+        win_topmost(&p, true);
         if p.is_visible().unwrap_or(false) {
             let _ = p.set_focus();
         }
@@ -1461,6 +1768,8 @@ fn shell_menu_state() -> Value {
 fn shell_menu_toggle(on: bool) -> Value {
     let dir = config::data_dir();
     if on {
+        // 装着的时候顺手把冻结版（PyQt）留下的「复制到 Jeily」「移动到 Jeily」清掉
+        shell_menu::clean_legacy();
         shell_menu::install(&menu_groups(&dir));
     } else {
         shell_menu::remove_all();
@@ -1889,7 +2198,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     // 所以整份菜单改成自绘小窗（label=traymenu，前端照 menu_qss 画）。
     // 这里不再给托盘挂 menu，右键自己接过来弹那份自绘的；左键仍然是开合面板。
     let mut builder = TrayIconBuilder::with_id("main")
-        .tooltip(format!("捷易理 {}", config::version_text()))
+        .tooltip(format!("{} {}", config::APP_NAME, config::version_text()))
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, ev| match ev {
             TrayIconEvent::Click {
@@ -2136,7 +2445,7 @@ fn open_tray_menu_at(app: AppHandle, x: i32, y: i32) {
 /// 造那扇自绘菜单窗（启动时先建一份藏着，右键时只 show，第一次右键才不慢）
 fn build_tray_menu_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     WebviewWindowBuilder::new(app, "traymenu", WebviewUrl::App("index.html".into()))
-        .title("捷易理菜单")
+        .title("Jeily 菜单")
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -2281,7 +2590,7 @@ fn apply_page_cmd_offline(cmd: &PageCmd) -> bool {
 fn single_instance_exists() -> bool {
     use windows::core::HSTRING;
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-    let title = HSTRING::from("捷易理");
+    let title = HSTRING::from(config::APP_NAME);
     unsafe { FindWindowW(None, &title).is_ok() }
 }
 
@@ -2447,6 +2756,15 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             panel_view,
             item_icon,
+            shell_icon_sig,
+            desk_icon_set,
+            open_desktop,
+            desktop_candidates,
+            pick_open,
+            pick_close,
+            pick_commit,
+            restore_hidden,
+            sweep_shortcuts,
             set_layout,
             add_paths,
             remove_items,
@@ -2496,6 +2814,7 @@ fn main() {
             open_gear,
             gear_fit,
             open_help,
+            help_close,
             gear_cfg,
             cfg_open,
             cfg_pending_top,
@@ -2525,6 +2844,17 @@ fn main() {
         ])
         .setup(|app| {
             dbg_show("setup: enter");
+            // 两件事都放后台线程跑，别拖慢 UI 起来：
+            // ① 冻结掉的 PyQt 版留下的右键菜单（「复制到 Jeily」「移动到 Jeily」）物理清掉；
+            // ② 菜单要是装着的，按当前页名整体重写一遍 —— 老版本有装成「空子菜单」的，
+            //    这里每次都重建，Explorer 里那两条带箭头的项下面就一定有页名。
+            std::thread::spawn(|| {
+                shell_menu::clean_legacy();
+                let dir = config::data_dir();
+                if shell_menu::installed() {
+                    shell_menu::sync(&menu_groups(&dir));
+                }
+            });
             setup_tray(app.handle())?;
             dbg_show("setup: tray ok");
             // 自绘托盘菜单：任务栏小方块那边右键也要弹同一份，把回调先接上
@@ -2538,6 +2868,9 @@ fn main() {
                 let _ = win.set_size(tauri::LogicalSize::new(w, h));
                 // 摆回上次那个位置（越界夹回可用区；第一次用就贴屏幕底部居中）
                 restore_panel_pos(&win);
+                // 拖放接管：wry 只认 CF_HDROP，拖「此电脑 / 网络 / 控制面板」这种虚拟项进不来，
+                // 换成自己那套（内部先解 Shell 项数组，拿到 `::{CLSID}`）
+                dnd_attach(&app.handle().clone(), &win);
             }
             // 跟原版一样：普通启动只留托盘，不弹面板（面板靠托盘点击 / 热键 / 再双击一次 exe 叫出来）。
             // 命令行带了 --show（原版也是这个参数）才在起来 300ms 后把面板摊出来。
@@ -2566,6 +2899,16 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_millis(300));
                     show_panel(handle.clone());
                     let _ = handle.emit("panel-refresh", json!({}));
+                });
+            }
+            // 正常启动：把配置里 visible 的桌面窗口都摊出来。
+            // 原版 PyQt 启动就把桌面上那几块板画出来；这里以前只有 JEILY_RS_BOARDS 调试开关会摊，
+            // 正常启动桌面上根本看不到板子（配置里 board 都在，就是没建窗）。
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    open_all_boards(&handle);
                 });
             }
             // 调试开关：JEILY_RS_BOARDS=1 启动就把所有桌面窗口摊出来（截图核对用；只摊板子，不动主面板）
@@ -2737,6 +3080,13 @@ fn main() {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     let _ = window.hide();
+                    // 说明窗口被 Alt+F4 / 任务栏关掉时，也要松开面板的「别收起」
+                    if window.label() == "help" {
+                        set_help_focused(false);
+                        set_hold(false);
+                        let app = window.app_handle();
+                        help_restore_cfg(&app);
+                    }
                 }
                 // 外观浮层是弹出菜单：一点别处（失焦）就收起来。刚开出来的头 400ms 不算，
                 // 免得窗口还没拿到焦点就被自己关掉。
@@ -2757,14 +3107,9 @@ fn main() {
                             let _ = window.app_handle().emit("gear-closed", json!({}));
                         }
                     } else if label == "help" {
-                        // 说明窗口：点别处就关掉，松开面板的「别收起」。
-                        // 注意新窗刚建出来时也会收到一次失焦，不能当场自己关掉，
-                        // 所以要求它先真正拿到过焦点（Focused(true)）才认这条。
-                        let keep = std::env::var("JEILY_RS_KEEP").is_ok();
-                        if !keep && help_focused_once() {
-                            let _ = window.hide();
-                            set_hold(false);
-                        }
+                        // 说明窗口不再「点别处就关」：它是普通窗口（不置顶、任务栏有按钮、能拖），
+                        // 鼠标一扫过去就消失比挡着更烦；关法给足了（×、知道了、Esc、Alt+F4、任务栏）。
+                        let _ = label;
                     } else if label == "panel" {
                         // 主面板「点外面收起」不走失焦：无边框置顶窗口的焦点本来就爱抖，
                         // 靠它会出现"点托盘面板一闪就没"。这里交给 setup_outside_poll（跟原版一样 60ms 轮询鼠标）。
@@ -2800,7 +3145,7 @@ fn main() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("捷易理 启动失败");
+        .expect("Jeily 启动失败");
 }
 
 
